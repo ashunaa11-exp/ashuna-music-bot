@@ -43,6 +43,7 @@ Di telinga hasilnya sama, dan keterangan lagunya tetap dari Spotify.
 | `/leave` | Bot keluar dari voice channel |
 | `/music` | Bantuan |
 | `/help` | Bantuan — daftar semua command yang tersedia (sama seperti `/music`) |
+| `/musiccard <nama> <lagu>` | Buat music card JPG ala kartu ID (nama + lagu favorit + foto profil Discord; opsional: artis, member lain) |
 | `/playlist buat <nama>` | Buat playlist baru dengan nama sendiri (per server) |
 | `/playlist tambah <nama> <judul/link>` | Tambah lagu ke playlist (judul, link YouTube, atau link Spotify) |
 | `/playlist putar <nama>` | Putar semua lagu di playlist |
@@ -52,6 +53,15 @@ Di telinga hasilnya sama, dan keterangan lagunya tetap dari Spotify.
 | `/playlist hapuslagu <nama> <nomor>` | Hapus satu lagu dari playlist |
 
 Playlist disimpan di `playlists.json` di server bot (maks. 20 playlist per server, 100 lagu per playlist). Catatan: filesystem Railway hilang setiap redeploy, jadi playlist ikut hilang saat bot di-redeploy — supaya permanen, simpan file itu di volume persisten (atur `PLAYLIST_FILE` ke path di volume itu).
+
+## Music Card (`/musiccard`)
+
+`/musiccard <nama> <lagu> [artis] [untuk]` membuat kartu musik **JPG** ala kartu
+ID (header maroon "MUSIC CARD", latar krem, foto profil Discord di kiri, nama
+besar maroon, judul lagu favorit, pill NUMBER emas dari ID Discord, dan QR
+profil Discord). Fotonya diambil dari foto profil Discord yang menjalankan
+command (atau member yang disebut di `untuk`). Kartu di-render dengan Pillow
+di server bot; font DejaVu di-install lewat `Dockerfile`.
 
 `/play` menerima:
 - Link **track Spotify** — 1 lagu

@@ -23,6 +23,8 @@
 #   /leave  - bot keluar dari voice channel
 #   /music  - bantuan
 #   /help   - bantuan (sama seperti /music)
+#   /musiccard <nama> <lagu> [artis] [untuk] - buat music card JPG (nama +
+#             lagu favorit + foto profil Discord, gaya kartu ID)
 #   /playlist buat|tambah|putar|lihat|daftar|hapus|hapuslagu - playlist
 #             dengan nama sendiri (per server, disimpan di playlists.json)
 #
@@ -38,6 +40,7 @@
 # salin Client ID & Client Secret. Tidak perlu Premium, tidak perlu bayar.
 
 import asyncio
+import io
 import json
 import os
 import re
@@ -50,6 +53,16 @@ import wavelink
 from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
+
+# Pillow + qrcode dipakai /musiccard (render kartu JPG ala kartu ID).
+# Di-import defensif supaya bot tetap jalan kalau dependensinya belum ada.
+try:
+    import qrcode
+    from PIL import Image, ImageDraw, ImageFont
+
+    PIL_OK = True
+except Exception:
+    PIL_OK = False
 
 load_dotenv()
 
@@ -1307,6 +1320,7 @@ def embed_bantuan() -> discord.Embed:
             "🎶 `/playlist putar <nama>` — Putar semua lagu di playlist\n"
             "🎶 `/playlist lihat <nama>` • `/playlist daftar` — Lihat isi / semua playlist\n"
             "🎶 `/playlist hapus <nama>` • `/playlist hapuslagu <nama> <nomor>` — Hapus\n"
+            "🎵 `/musiccard <nama> <lagu>` — Buat music card JPG (nama + lagu favorit + foto profil Discord)\n"
             "❓ `/help` — Bantuan (sama seperti `/music`)\n\n"
             "Catatan: playlist disimpan di server bot, jadi ikut hilang kalau bot di-redeploy. "
             "Link Spotify dibaca infonya dari API Spotify, audionya "
@@ -1325,6 +1339,258 @@ async def music_help(interaction: discord.Interaction):
 @bot.tree.command(name="help", description="Bantuan — daftar semua command yang tersedia")
 async def help_command(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed_bantuan())
+
+
+# ---------- Music card (JPG ala kartu ID) ----------
+# Gaya kartu referensi: header maroon, latar krem, foto kiri, nama besar
+# maroon, label kecil, pill NUMBER emas, QR profil Discord, footer kecil.
+# Foto diambil dari foto profil Discord member yang dibuatkan kartunya.
+WARNA_KARTU = {
+    "maroon": (122, 30, 30),
+    "emas": (217, 164, 65),
+    "krem": (246, 240, 221),
+    "ink": (17, 17, 17),
+    "abu": (90, 82, 70),
+    "putih": (255, 255, 255),
+}
+FONT_BOLD_CANDIDATES = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+]
+FONT_BIASA_CANDIDATES = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+]
+
+
+def _font_kartu(bold: bool, size: int):
+    """Font DejaVu (di-install di container via Dockerfile);
+    fallback ke font default Pillow kalau tidak ketemu."""
+    for path in FONT_BOLD_CANDIDATES if bold else FONT_BIASA_CANDIDATES:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _pasang_teks(draw, teks, bold, ukuran_awal, ukuran_min, lebar_maks):
+    """Kecilkan font sampai teks muat dalam lebar_maks; kembalikan font."""
+    ukuran = ukuran_awal
+    while ukuran > ukuran_min:
+        f = _font_kartu(bold, ukuran)
+        if draw.textlength(teks, font=f) <= lebar_maks:
+            return f
+        ukuran -= 4
+    return _font_kartu(bold, ukuran_min)
+
+
+def _bagi_baris(draw, teks, bold, ukuran, lebar_maks, maks_baris=2):
+    """Bagi teks jadi beberapa baris (per kata), maksimal maks_baris baris.
+    Baris terakhir dipotong dengan '…' kalau masih kepanjangan."""
+    f = _font_kartu(bold, ukuran)
+    kata = teks.split()
+    baris, kini = [], ""
+    for k in kata:
+        coba = (kini + " " + k).strip()
+        if draw.textlength(coba, font=f) <= lebar_maks:
+            kini = coba
+        else:
+            if kini:
+                baris.append(kini)
+            kini = k
+            if len(baris) >= maks_baris:
+                break
+    if kini and len(baris) < maks_baris:
+        baris.append(kini)
+    while baris and draw.textlength(baris[-1], font=f) > lebar_maks:
+        baris[-1] = baris[-1][:-4].rstrip() + "…"
+        if len(baris[-1]) <= 1:
+            break
+    return f, baris
+
+
+def _sudut_bulat(img, radius):
+    """Beri sudut membulat pada gambar RGBA."""
+    mask = Image.new("L", img.size, 0)
+    d = ImageDraw.Draw(mask)
+    d.rounded_rectangle(
+        [0, 0, img.size[0] - 1, img.size[1] - 1], radius=radius, fill=255
+    )
+    img.putalpha(mask)
+    return img
+
+
+async def _ambil_avatar(member):
+    """Unduh foto profil Discord member (512px, PNG);
+    fallback kotak maroon kalau gagal."""
+    try:
+        data = await member.display_avatar.with_format("png").with_size(512).read()
+        return Image.open(io.BytesIO(data)).convert("RGB")
+    except Exception as e:
+        print(f"[musiccard] gagal unduh avatar: {e}")
+        return Image.new("RGB", (512, 512), WARNA_KARTU["maroon"])
+
+
+def _buat_qr(url, ukuran):
+    qr = qrcode.QRCode(border=1)
+    qr.add_data(url)
+    qr.make()
+    img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
+    return img.resize((ukuran, ukuran), Image.LANCZOS)
+
+
+def render_music_card(nama, lagu, artis, member, avatar_img):
+    """Render kartu musik 1200x750 ala kartu ID; kembalikan bytes JPG."""
+    W, H = 1200, 750
+    M = WARNA_KARTU["maroon"]
+    kartu = Image.new("RGB", (W, H), WARNA_KARTU["krem"])
+    draw = ImageDraw.Draw(kartu)
+
+    # Header maroon + garis emas.
+    draw.rectangle([0, 0, W, 96], fill=M)
+    draw.rectangle([0, 96, W, 102], fill=WARNA_KARTU["emas"])
+    draw.text((48, 18), "MUSIC CARD", font=_font_kartu(True, 58), fill=WARNA_KARTU["putih"])
+    sub = "ASHUNA MUSIC"
+    f_sub = _font_kartu(True, 26)
+    draw.text(
+        (W - 48 - draw.textlength(sub, font=f_sub), 34),
+        sub,
+        font=f_sub,
+        fill=WARNA_KARTU["putih"],
+    )
+
+    # Foto profil (kiri, sudut membulat + border maroon).
+    foto = avatar_img.copy()
+    sisi = min(foto.size)
+    kiri, atas = (foto.size[0] - sisi) // 2, (foto.size[1] - sisi) // 2
+    foto = foto.crop((kiri, atas, kiri + sisi, atas + sisi)).resize(
+        (300, 300), Image.LANCZOS
+    )
+    foto = _sudut_bulat(foto.convert("RGBA"), 18)
+    bingkai = Image.new("RGBA", (312, 312), (0, 0, 0, 0))
+    ImageDraw.Draw(bingkai).rounded_rectangle(
+        [0, 0, 311, 311], radius=22, fill=M + (255,)
+    )
+    kartu.paste(bingkai, (42, 134), bingkai)
+    kartu.paste(foto, (48, 140), foto)
+
+    # QR profil Discord (kanan atas).
+    qr = _buat_qr(f"https://discord.com/users/{member.id}", 150)
+    draw.rounded_rectangle(
+        [996, 134, 1152, 290], radius=12, fill=WARNA_KARTU["putih"], outline=M, width=4
+    )
+    kartu.paste(qr, (1002, 140))
+
+    # Blok teks.
+    x0, x1 = 396, 980
+    lebar = x1 - x0
+    draw.text((x0, 140), "N A M E", font=_font_kartu(True, 24), fill=WARNA_KARTU["abu"])
+    f_nama, baris_nama = _bagi_baris(draw, nama.upper(), True, 76, lebar, 2)
+    y = 172
+    for b in baris_nama:
+        draw.text((x0, y), b, font=f_nama, fill=M)
+        y += 82
+    draw.line([(x0, 356), (x1, 356)], fill=M, width=3)
+    draw.text((x0, 372), "S O N G", font=_font_kartu(True, 24), fill=WARNA_KARTU["abu"])
+    f_lagu, baris_lagu = _bagi_baris(draw, lagu, True, 46, lebar, 2)
+    y = 404
+    for b in baris_lagu:
+        draw.text((x0, y), b, font=f_lagu, fill=WARNA_KARTU["ink"])
+        y += 52
+    if artis:
+        draw.text((x0, 512), "A R T I S T", font=_font_kartu(True, 24), fill=WARNA_KARTU["abu"])
+        f_artis = _pasang_teks(draw, artis, False, 36, 22, lebar)
+        draw.text((x0, 542), artis, font=f_artis, fill=WARNA_KARTU["ink"])
+
+    # Pill NUMBER emas + nomor dari ID Discord.
+    nomor = str(member.id)[-11:]
+    y3 = 620
+    draw.rounded_rectangle(
+        [x0, y3, x0 + 150, y3 + 52], radius=10, fill=WARNA_KARTU["emas"]
+    )
+    draw.text((x0 + 18, y3 + 12), "NUMBER", font=_font_kartu(True, 24), fill=M)
+    draw.rounded_rectangle(
+        [x0 + 158, y3, x0 + 458, y3 + 52],
+        radius=10,
+        fill=WARNA_KARTU["putih"],
+        outline=M,
+        width=3,
+    )
+    draw.text((x0 + 176, y3 + 10), nomor, font=_font_kartu(False, 30), fill=WARNA_KARTU["ink"])
+    # Member since (kanan nomor), kalau datanya ada.
+    joined = getattr(member, "joined_at", None)
+    if joined is not None:
+        try:
+            tgl = joined.strftime("%Y/%m/%d")
+        except Exception:
+            tgl = ""
+        if tgl:
+            draw.text((890, 622), "MEMBER SINCE", font=_font_kartu(True, 22), fill=WARNA_KARTU["abu"])
+            draw.text((890, 648), tgl, font=_font_kartu(False, 28), fill=WARNA_KARTU["ink"])
+
+    # Footer.
+    kaki = "THIS CARD CONFIRMS THAT THE INDIVIDUAL IS A LISTENER OF ASHUNA MUSIC"
+    f_kaki = _font_kartu(False, 20)
+    draw.text(
+        ((W - draw.textlength(kaki, font=f_kaki)) / 2, 708),
+        kaki,
+        font=f_kaki,
+        fill=WARNA_KARTU["abu"],
+    )
+
+    buf = io.BytesIO()
+    kartu.save(buf, "JPEG", quality=92)
+    return buf.getvalue()
+
+
+@bot.tree.command(name="musiccard", description="Buat music card JPG (nama + lagu favorit + foto profil Discord)")
+@app_commands.describe(
+    nama="Nama yang tampil di kartu",
+    lagu="Judul lagu favorit",
+    artis="Artis lagu (opsional)",
+    untuk="Buat kartu untuk member lain (opsional)",
+)
+async def musiccard(
+    interaction: discord.Interaction,
+    nama: str,
+    lagu: str,
+    artis: str | None = None,
+    untuk: discord.Member | None = None,
+):
+    if not PIL_OK:
+        await interaction.response.send_message(
+            "⚠️ Fitur music card belum tersedia di server bot ini.", ephemeral=True
+        )
+        return
+    await interaction.response.defer()
+    target = untuk or interaction.user
+    avatar_img = await _ambil_avatar(target)
+    try:
+        jpg = render_music_card(nama, lagu, artis, target, avatar_img)
+    except Exception as e:
+        print(f"[musiccard] gagal render: {e}")
+        traceback.print_exc()
+        await interaction.followup.send(
+            "⚠️ Gagal membuat music card, coba lagi ya~", ephemeral=True
+        )
+        return
+    nama_file = (
+        "music-card-"
+        + re.sub(r"[^A-Za-z0-9_-]+", "-", nama.strip().lower() or "card")[:40]
+        + ".jpg"
+    )
+    keterangan = f"🎵 Music card untuk **{nama}** — lagu favorit: **{lagu}**"
+    if artis:
+        keterangan += f" ({artis})"
+    await interaction.followup.send(
+        keterangan + "~",
+        file=discord.File(io.BytesIO(jpg), filename=nama_file),
+    )
 
 
 @bot.tree.command(name="testsuara", description="Putar nada tes (beep) untuk cek suara bot")
