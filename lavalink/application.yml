@@ -1,0 +1,38 @@
+# Konfigurasi Lavalink 4.x untuk Ashuna Music Bot.
+# Dipakai oleh service "lavalink" di Railway (lihat lavalink/Dockerfile).
+# Password dibaca dari env LAVALINK_PASSWORD (sama dengan yang dipakai bot);
+# kalau env tidak diisi, pakai nilai default di bawah ini.
+
+server:
+  port: 2333
+  address: 0.0.0.0
+
+plugins:
+  youtube:
+    enabled: true
+    allowSearch: true
+    allowDirectVideoIds: true
+    allowDirectPlaylistIds: true
+
+lavalink:
+  plugins:
+    # YouTube di Lavalink 4 berasal dari plugin ini (sumber built-in sudah dihapus).
+    - dependency: "dev.lavalink.youtube:youtube-plugin:1.18.1"
+  server:
+    password: ${LAVALINK_PASSWORD:ashuna-lavalink-pass}
+    sources:
+      youtube: false # ditangani plugin youtube di atas
+      soundcloud: true
+      bandcamp: true
+      twitch: true
+      vimeo: true
+      http: true # untuk /testsuara (beep dari URL) & link audio langsung
+      local: false
+    filters:
+      volume: true
+      equalizer: true
+    bufferDurationMs: 400
+    youtubePlaylistLoadLimit: 6
+    playerUpdateInterval: 5
+    youtubeSearchEnabled: true
+    soundcloudSearchEnabled: true

@@ -4,11 +4,24 @@ Bot musik Discord: putar lagu dari **link Spotify**, **link YouTube**, atau **ju
 Keterangan lagunya selalu tampil di channel — judul, artis, album, durasi, cover,
 yang minta lagu, dan isi antrean.
 
+## Arsitektur: Lavalink (seperti Jockie Music)
+
+Bot ini **tidak memproses audio sendiri**. Semua audio ditangani server
+**Lavalink** (Java) yang terpisah — bot (Python: discord.py + wavelink)
+hanya mengirim perintah putar / skip / pause dan mengelola antrean.
+Ini jalur audio yang sama dengan bot musik besar seperti Jockie Music:
+lebih stabil, dan bot tidak perlu FFmpeg / encode Opus sendiri.
+
+```
+Discord <-> Bot (main.py, wavelink) <-> Lavalink (Java, port 2333) <-> YouTube / SoundCloud
+```
+
 ## Cara kerja Spotify
 
 Spotify tidak mengizinkan bot memutar audio langsung dari server mereka.
 Jadi bot memakai **API Spotify (gratis)** untuk membaca info lagu dari link
-(judul, artis, album, cover), lalu memutar audio yang cocok dari YouTube.
+(judul, artis, album, cover), lalu Lavalink memutar audio yang cocok
+(SoundCloud dulu, lalu YouTube Music).
 Di telinga hasilnya sama, dan keterangan lagunya tetap dari Spotify.
 
 ## Command
@@ -21,15 +34,16 @@ Di telinga hasilnya sama, dan keterangan lagunya tetap dari Spotify.
 | `/pause` • `/resume` | Jeda / lanjutkan |
 | `/queue` | Lihat antrean lagu |
 | `/nowplaying` | Info lagu yang sedang diputar |
-| `/volume <0-100>` | Atur volume |
+| `/volume <0-100>` | Atur volume (berlaku langsung, juga saat lagu jalan) |
+| `/testsuara` | Putar nada beep untuk cek suara |
 | `/leave` | Bot keluar dari voice channel |
 | `/music` | Bantuan |
 
 `/play` menerima:
 - Link **track Spotify** — 1 lagu
 - Link **playlist / album Spotify** — semua lagunya masuk antrean (maks. 100)
-- Link **video YouTube**
-- **Judul lagu** — dicari di YouTube
+- Link **video YouTube** atau **playlist YouTube** (maks. 100)
+- **Judul lagu** — dicari di SoundCloud dulu, lalu YouTube Music
 
 Setiap lagu yang mulai diputar, bot mengirim embed **"🎵 Sedang Diputar"** ke
 channel tempat command dipakai: judul, artis, album, durasi, cover, yang
@@ -53,26 +67,42 @@ posisinya di antrean.
    - Tidak perlu Premium, tidak perlu bayar
    - Tanpa ini, link Spotify tidak bisa dibaca — tapi link YouTube dan
      pencarian judul lagu tetap jalan
-3. **Jalankan**:
+3. **Lavalink** (wajib — bot tidak bisa memutar tanpa ini):
+   - Lokal: jalankan image resmi
+     `ghcr.io/lavalink-devs/lavalink:4.2.2` dengan `lavalink/application.yml`
+     (lihat folder `lavalink/`), atau `java -jar Lavalink.jar` (Java 17+)
+   - Bot terhubung ke Lavalink lewat env `LAVALINK_HOST` / `LAVALINK_PORT` /
+     `LAVALINK_PASSWORD` (lihat `.env.example`)
+4. **Jalankan bot**:
    ```bash
    pip install -r requirements.txt
-   cp .env.example .env   # lalu isi token & kredensial Spotify
+   cp .env.example .env   # lalu isi token, kredensial Spotify & Lavalink
    python main.py
    ```
-   Butuh **FFmpeg** terpasang di mesin (`ffmpeg` di PATH).
-   Di Ubuntu/Debian: `sudo apt install ffmpeg`.
+   Tidak butuh FFmpeg — audio ditangani Lavalink.
 
 ## Deploy ke Railway
 
-Repo ini sudah siap: `Procfile` (worker) + `nixpacks.toml` (FFmpeg).
-Deploy dari GitHub seperti bot ticket: buat repo, hubungkan ke Railway,
-lalu isi Variables: `DISCORD_TOKEN`, `SPOTIFY_CLIENT_ID`,
-`SPOTIFY_CLIENT_SECRET`. Setelah push update, pakai **Deploy latest commit**
-(bukan Redeploy biasa) supaya kode terbaru yang jalan.
+Dua service dalam satu project:
+
+1. **Bot** (`ashuna-music-bot`, service yang sudah ada):
+   `Dockerfile` di root repo. Variables: `DISCORD_TOKEN`,
+   `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`,
+   `LAVALINK_HOST=lavalink.railway.internal`, `LAVALINK_PORT=2333`,
+   `LAVALINK_PASSWORD=<sama dengan service Lavalink>`.
+2. **Lavalink** (service baru bernama `lavalink`):
+   Source repo yang sama, **Root Directory = `lavalink/`** (pakai
+   `lavalink/Dockerfile` + `lavalink/application.yml`).
+   Variables: `LAVALINK_PASSWORD=<sama dengan service bot>`.
+   Bot terhubung lewat private networking (`lavalink.railway.internal:2333`).
+
+Setelah push update, pakai **Deploy latest commit** (bukan Redeploy biasa)
+supaya kode terbaru yang jalan.
 
 ## Catatan
 
 - Bot hanya memutar audio di voice channel tempat user yang menjalankan
   `/play` berada.
-- Playlist Spotify dibatasi 100 lagu per sekali `/play`.
-- Kalau audio sebuah lagu tidak ketemu di YouTube, lagu itu dilewati otomatis.
+- Playlist Spotify / YouTube dibatasi 100 lagu per sekali `/play`.
+- Kalau audio sebuah lagu tidak ketemu, lagu itu dilewati otomatis.
+- Bot tetap di voice channel walau antrean habis (tidak keluar sendiri).

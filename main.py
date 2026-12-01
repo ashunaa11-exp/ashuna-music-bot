@@ -1,10 +1,11 @@
-# Ashuna Music Bot — streaming musik di Discord dari link Spotify / YouTube / pencarian
+# Ashuna Music Bot — musik Discord via Lavalink (seperti Jockie Music)
 #
-# Cara kerja Spotify:
-#   Spotify tidak mengizinkan bot memutar audio langsung dari server mereka,
-#   jadi bot memakai API Spotify (gratis) untuk membaca info lagu dari link
-#   (judul, artis, album, cover), lalu memutar audio yang cocok dari YouTube.
-#   Hasilnya sama saja di telinga — dan keterangan lagunya tetap dari Spotify.
+# Arsitektur:
+#   Bot (Python: discord.py + wavelink) <-> Lavalink (server audio Java)
+#   Lavalink yang mengambil audio (YouTube / SoundCloud / HTTP), mendecode,
+#   dan mengirimkannya ke voice channel. Bot hanya mengirim perintah putar /
+#   skip / pause dan mengelola antrean — jadi jalur audionya sama dengan
+#   bot musik besar seperti Jockie Music.
 #
 # Command:
 #   /play <link spotify / link youtube / judul lagu> - putar / tambah ke antrean
@@ -13,7 +14,8 @@
 #   /pause  - jeda    /resume - lanjutkan
 #   /queue  - lihat antrean lagu
 #   /nowplaying - info lagu yang sedang diputar
-#   /volume <0-100> - atur volume
+#   /volume <0-100> - atur volume (berlaku langsung, juga saat lagu jalan)
+#   /testsuara - putar nada beep untuk cek suara
 #   /leave  - bot keluar dari voice channel
 #   /music  - bantuan
 #
@@ -21,25 +23,23 @@
 #   DISCORD_TOKEN=...            (wajib)
 #   SPOTIFY_CLIENT_ID=...        (opsional, tapi wajib kalau mau pakai link Spotify)
 #   SPOTIFY_CLIENT_SECRET=...    (opsional, idem)
+#   LAVALINK_HOST=...            (default: lavalink.railway.internal)
+#   LAVALINK_PORT=...            (default: 2333)
+#   LAVALINK_PASSWORD=...        (default: ashuna-lavalink-pass)
 #
 # Spotify API gratis: https://developer.spotify.com/dashboard -> Create app ->
 # salin Client ID & Client Secret. Tidak perlu Premium, tidak perlu bayar.
-# Butuh FFmpeg terpasang di mesin yang menjalankan bot.
 
 import asyncio
-import ctypes.util
-import glob
 import os
 import re
-import shutil
-import subprocess
 import traceback
-import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import discord
+import wavelink
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -47,6 +47,10 @@ load_dotenv()
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN", "")
 SPOTIFY_CLIENT_ID = os.getenv("SPOTIFY_CLIENT_ID", "")
 SPOTIFY_CLIENT_SECRET = os.getenv("SPOTIFY_CLIENT_SECRET", "")
+
+LAVALINK_HOST = os.getenv("LAVALINK_HOST", "lavalink.railway.internal")
+LAVALINK_PORT = int(os.getenv("LAVALINK_PORT", "2333"))
+LAVALINK_PASSWORD = os.getenv("LAVALINK_PASSWORD", "ashuna-lavalink-pass")
 
 # ---------- Spotify (opsional, untuk membaca info dari link) ----------
 sp = None
@@ -70,188 +74,31 @@ SPOTIFY_RE = re.compile(
     r"open\.spotify\.com/(track|playlist|album)/([A-Za-z0-9]+)"
 )
 YOUTUBE_RE = re.compile(r"(youtube\.com|youtu\.be)/")
+URL_RE = re.compile(r"^https?://")
 
-# ---------- yt-dlp (audio dari YouTube) ----------
-import yt_dlp
-
-YDL_OPTS = {
-    "format": "bestaudio/best",
-    "quiet": True,
-    "noplaylist": True,
-    "no_warnings": True,
-    "noprogress": True,
-    "default_search": "ytsearch",
-    "extract_flat": False,
-    # Gagal cepat, jangan gantung: YouTube kadang memblokir IP datacenter
-    # (Railway) dengan bot-check — lebih baik cepat gagal + fallback.
-    "socket_timeout": 15,
-    "retries": 2,
-    # YouTube memblokir IP datacenter dengan "Sign in to confirm you're not
-    # a bot" kalau memakai player web. Player Android/iOS biasanya lolos
-    # tanpa cookies — coba itu dulu, web sebagai cadangan terakhir.
-    "extractor_args": {
-        "youtube": {
-            "player_client": ["android", "ios", "web"],
-        },
-    },
-}
-
-# Audio diunduh dulu ke file sementara, baru diputar — JANGAN streaming URL
-# langsung. URL googlevideo dari client Android di-403 oleh Google kalau
-# diambil ffmpeg (User-Agent Lavf ditolak), tapi yt-dlp sendiri berhasil
-# mengunduhnya karena memakai header client yang benar.
-DOWNLOAD_DIR = "/tmp/ashuna-music"
-os.makedirs(DOWNLOAD_DIR, exist_ok=True)
-for _f in os.listdir(DOWNLOAD_DIR):  # bersihkan sisa unduhan deployment lama
-    try:
-        os.remove(os.path.join(DOWNLOAD_DIR, _f))
-    except OSError:
-        pass
+# Nada beep publik untuk /testsuara (Lavalink memutar langsung dari URL HTTP)
+BEEP_URL = "https://www.soundjay.com/buttons/sounds/beep-01a.mp3"
 
 
-async def cari_dengan_timeout(query: str, timeout: int = 45) -> dict | None:
-    """Ekstraksi yt-dlp dengan batas waktu supaya /play tidak gantung."""
-    try:
-        return await asyncio.wait_for(cari_youtube(query), timeout=timeout)
-    except asyncio.TimeoutError:
-        print(f"[yt-dlp] timeout ({timeout} dtk): {query}")
-        return None
-
-
-async def cari_audio(query: str) -> dict | None:
-    """Cari info audio (metadata). Pencarian judul: SoundCloud dulu
-    (paling andal dari Railway — YouTube sering tidak menyediakan format
-    dari IP server), baru YouTube. Link YouTube langsung tetap diambil
-    dari YouTube — link yang dikasih user jangan diganti lagunya.
-    """
-    if YOUTUBE_RE.search(query):
-        return await cari_dengan_timeout(query)
-    info = await cari_dengan_timeout(f"scsearch1:{query}")
-    if info:
-        return info
-    print(f"[audio] SoundCloud gagal untuk '{query}', coba YouTube...")
-    return await cari_dengan_timeout(query)
-
-
-def _yt_extract(query: str) -> dict | None:
-    """Jalankan di thread terpisah (blocking). Kembalikan info video YouTube."""
-    with yt_dlp.YoutubeDL(YDL_OPTS) as ydl:
-        try:
-            info = ydl.extract_info(query, download=False)
-        except Exception as e:
-            print(f"[yt-dlp] gagal: {e}")
-            return None
-    if not info:
-        return None
-    if "entries" in info:  # hasil search
-        entries = [e for e in info["entries"] if e]
-        if not entries:
-            return None
-        info = entries[0]
-    return info
-
-
-async def cari_youtube(query: str) -> dict | None:
-    return await asyncio.to_thread(_yt_extract, query)
-
-
-def _yt_download(query: str) -> tuple[dict | None, str | None]:
-    """Ekstrak + UNDUH audio ke file sementara. Kembalikan (info, path file).
-
-    Dijalankan di thread terpisah (blocking). Path dicari lewat tag unik di
-    nama file, bukan lewat prepare_filename, supaya tidak salah kalau ext
-    hasil unduhan berbeda dari perkiraan.
-    """
-    tag = uuid.uuid4().hex[:8]
-    opts = dict(YDL_OPTS)
-    opts["outtmpl"] = os.path.join(DOWNLOAD_DIR, f"%(id)s-{tag}.%(ext)s")
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        try:
-            info = ydl.extract_info(query, download=True)
-        except Exception as e:
-            print(f"[yt-dlp] gagal unduh: {e}")
-            return None, None
-    if not info:
-        return None, None
-    if "entries" in info:  # hasil search
-        entries = [e for e in info["entries"] if e]
-        if not entries:
-            return None, None
-        info = entries[0]
-    hasil = glob.glob(os.path.join(DOWNLOAD_DIR, f"*-{tag}.*"))
-    if not hasil:
-        print(f"[yt-dlp] unduhan tidak ketemu untuk '{query}'")
-        return info, None
-    return info, hasil[0]
-
-
-async def unduh_dengan_timeout(query: str, timeout: int = 120) -> tuple[dict | None, str | None]:
-    """Unduh yt-dlp dengan batas waktu supaya /play tidak gantung."""
-    try:
-        return await asyncio.wait_for(asyncio.to_thread(_yt_download, query), timeout=timeout)
-    except asyncio.TimeoutError:
-        print(f"[yt-dlp] timeout unduh ({timeout} dtk): {query}")
-        return None, None
-
-
-async def unduh_audio(query: str) -> tuple[dict | None, str | None]:
-    """Unduh audio. Pencarian judul: SoundCloud dulu (paling andal dari
-    Railway — YouTube sering tidak menyediakan format dari IP server),
-    baru YouTube. Link YouTube langsung tetap dari YouTube — link yang
-    dikasih user jangan diganti lagunya.
-    """
-    if YOUTUBE_RE.search(query):
-        return await unduh_dengan_timeout(query)
-    info, path = await unduh_dengan_timeout(f"scsearch1:{query}")
-    if info and path:
-        return info, path
-    print(f"[audio] SoundCloud gagal untuk '{query}', coba YouTube...")
-    return await unduh_dengan_timeout(query)
-
-
-# ---------- Model lagu & antrean ----------
+# ---------- State per server ----------
 @dataclass
-class Lagu:
-    judul: str
-    artis: str = "-"
-    album: str = ""
-    durasi: int = 0  # detik
-    url: str = ""  # link web (spotify / youtube)
-    thumbnail: str = ""
-    query: str = ""  # yang dicari di YouTube saat lagu mulai diputar
-    requester_id: int = 0
-    sumber: str = "youtube"  # spotify | youtube | search
-
-
-@dataclass
-class MusikGuild:
-    voice: discord.VoiceClient | None = None
-    antrean: list = field(default_factory=list)
-    sedang: Lagu | None = None
+class GuildState:
     channel_teks: discord.TextChannel | None = None
-    volume: float = 1.0
-    sedang_memutar: bool = False
-    file_saat_ini: str = ""  # file audio sementara yang sedang diputar
+    volume: int = 100  # 0-100 (Lavalink: 0-1000)
 
 
-musik: dict[int, MusikGuild] = {}
+guilds: dict[int, GuildState] = {}
 
 
-def get_musik(guild_id: int) -> MusikGuild:
-    if guild_id not in musik:
-        musik[guild_id] = MusikGuild()
-    return musik[guild_id]
+def get_state(guild_id: int) -> GuildState:
+    if guild_id not in guilds:
+        guilds[guild_id] = GuildState()
+    return guilds[guild_id]
 
 
-def hapus_file_saat_ini(guild_id: int):
-    """Hapus file audio sementara lagu yang sedang diputar (kalau ada)."""
-    g = get_musik(guild_id)
-    if g.file_saat_ini:
-        try:
-            os.remove(g.file_saat_ini)
-        except OSError:
-            pass
-        g.file_saat_ini = ""
+def get_player(guild: discord.Guild) -> wavelink.Player | None:
+    vc = guild.voice_client
+    return vc if isinstance(vc, wavelink.Player) else None
 
 
 def format_durasi(detik: int) -> str:
@@ -264,75 +111,171 @@ def format_durasi(detik: int) -> str:
     return f"{menit}:{dtk:02d}"
 
 
-def embed_sekarang(lagu: Lagu, guild_id: int) -> discord.Embed:
-    g = get_musik(guild_id)
+# ---------- Info lagu ----------
+def info_track(track: wavelink.Playable) -> dict:
+    """Judul/artis/album/cover diambil dari extras dulu (diisi saat lagu
+    masuk antrean, mis. metadata Spotify), lalu dari data track Lavalink."""
+    ex = track.extras
+    sumber = getattr(ex, "sumber", None) or track.source
+    return {
+        "judul": getattr(ex, "judul", None) or track.title,
+        "artis": getattr(ex, "artis", None) or track.author,
+        "album": getattr(ex, "album", None) or (track.album.name if track.album else None) or "",
+        "thumbnail": getattr(ex, "thumbnail", None) or track.artwork or "",
+        "url": getattr(ex, "url", None) or track.uri or "",
+        "sumber": sumber,
+        "requester_id": getattr(ex, "requester_id", 0),
+        "is_test": getattr(ex, "is_test", False),
+        "durasi": (track.length // 1000) if track.length else 0,
+        "is_stream": track.is_stream,
+    }
+
+
+def label_sumber(sumber: str) -> str:
+    return {
+        "spotify": "Spotify 🎧",
+        "youtube": "YouTube ▶️",
+        "soundcloud": "SoundCloud ☁️",
+        "http": "🔔 Nada tes",
+    }.get(sumber, sumber)
+
+
+def embed_sekarang(track: wavelink.Playable, player: wavelink.Player, guild_id: int) -> discord.Embed:
+    info = info_track(track)
     embed = discord.Embed(
         title="🎵 Sedang Diputar",
-        description=f"**[{lagu.judul}]({lagu.url})**" if lagu.url else f"**{lagu.judul}**",
+        description=f"**[{info['judul']}]({info['url']})**" if info["url"] else f"**{info['judul']}**",
         color=discord.Color.green(),
     )
-    embed.add_field(name="🎤 Artis", value=lagu.artis, inline=True)
-    if lagu.album:
-        embed.add_field(name="💿 Album", value=lagu.album, inline=True)
-    embed.add_field(name="⏱️ Durasi", value=format_durasi(lagu.durasi), inline=True)
+    embed.add_field(name="🎤 Artis", value=info["artis"], inline=True)
+    if info["album"]:
+        embed.add_field(name="💿 Album", value=info["album"], inline=True)
     embed.add_field(
-        name="📥 Antrean", value=f"{len(g.antrean)} lagu menunggu", inline=True
-    )
-    embed.add_field(
-        name="🔊 Volume", value=f"{int(g.volume * 100)}%", inline=True
-    )
-    if lagu.requester_id:
-        embed.add_field(
-            name="🙋 Diminta oleh", value=f"<@{lagu.requester_id}>", inline=True
-        )
-    embed.add_field(
-        name="📡 Sumber",
-        value="Spotify 🎧" if lagu.sumber == "spotify" else "YouTube ▶️",
+        name="⏱️ Durasi",
+        value="🔴 Live" if info["is_stream"] else format_durasi(info["durasi"]),
         inline=True,
     )
-    if lagu.thumbnail:
-        embed.set_thumbnail(url=lagu.thumbnail)
+    embed.add_field(
+        name="📥 Antrean", value=f"{len(player.queue)} lagu menunggu", inline=True
+    )
+    embed.add_field(
+        name="🔊 Volume", value=f"{player.volume // 10}%", inline=True
+    )
+    if info["requester_id"]:
+        embed.add_field(
+            name="🙋 Diminta oleh", value=f"<@{info['requester_id']}>", inline=True
+        )
+    embed.add_field(
+        name="📡 Sumber", value=label_sumber(info["sumber"]), inline=True
+    )
+    if info["thumbnail"]:
+        embed.set_thumbnail(url=info["thumbnail"])
     embed.set_footer(text="Ashuna Music Bot ♡ • /queue untuk lihat antrean")
     return embed
 
 
+def isi_extras(track: wavelink.Playable, *, requester_id: int, judul=None, artis=None,
+               album=None, thumbnail=None, sumber="search", url=None, is_test=False):
+    """Simpan info tambahan di track (ikut terkirim ke Lavalink sebagai
+    userData, jadi tetap ada saat lagu mulai diputar)."""
+    track.extras.requester_id = requester_id
+    if judul:
+        track.extras.judul = judul
+    if artis:
+        track.extras.artis = artis
+    if album:
+        track.extras.album = album
+    if thumbnail:
+        track.extras.thumbnail = thumbnail
+    track.extras.sumber = sumber
+    if url:
+        track.extras.url = url
+    track.extras.is_test = is_test
+
+
+# ---------- Pencarian di Lavalink ----------
+async def cari_track(query: str) -> list[wavelink.Playable]:
+    """Cari lagu di Lavalink. URL langsung: Lavalink yang resolve.
+    Judul lagu: SoundCloud dulu (paling andal dari Railway), baru
+    YouTube Music kalau SoundCloud kosong/gagal."""
+    try:
+        if URL_RE.match(query):
+            hasil = await wavelink.Playable.search(query)
+        else:
+            try:
+                hasil = await wavelink.Playable.search(
+                    query, source=wavelink.TrackSource.SoundCloud
+                )
+                if hasil:
+                    return _ke_daftar(hasil)
+            except Exception as e:
+                print(f"[lavalink] SoundCloud gagal untuk '{query}': {e}")
+            print(f"[lavalink] SoundCloud kosong untuk '{query}', coba YouTube Music...")
+            hasil = await wavelink.Playable.search(
+                query, source=wavelink.TrackSource.YouTubeMusic
+            )
+        return _ke_daftar(hasil)
+    except Exception as e:
+        print(f"[lavalink] gagal cari '{query}': {e}")
+        return []
+
+
+def _ke_daftar(hasil: wavelink.Search) -> list[wavelink.Playable]:
+    if isinstance(hasil, wavelink.Playlist):
+        return list(hasil.tracks)
+    if isinstance(hasil, list):
+        return hasil
+    return []
+
+
+async def cari_banyak(queries: list[str]) -> list[wavelink.Playable | None]:
+    """Cari banyak lagu sekaligus (untuk playlist Spotify), 5 bersamaan
+    supaya playlist besar tidak butuh waktu lama."""
+    sem = asyncio.Semaphore(5)
+
+    async def satu(q: str):
+        async with sem:
+            daftar = await cari_track(q)
+            return daftar[0] if daftar else None
+
+    return await asyncio.gather(*(satu(q) for q in queries))
+
+
 # ---------- Spotify: ubah link jadi daftar lagu ----------
-def spotify_ke_lagu(track: dict, requester_id: int) -> Lagu:
+def spotify_ke_info(track: dict) -> dict:
     artis = ", ".join(a["name"] for a in track.get("artists", [])) or "-"
     album = track.get("album", {}).get("name", "")
     cover = ""
     images = track.get("album", {}).get("images", [])
     if images:
         cover = images[0]["url"]
-    return Lagu(
-        judul=track.get("name", "?"),
-        artis=artis,
-        album=album,
-        durasi=int(track.get("duration_ms", 0) // 1000),
-        url=track.get("external_urls", {}).get("spotify", ""),
-        thumbnail=cover,
-        query=f"{artis} - {track.get('name', '')}",
-        requester_id=requester_id,
-        sumber="spotify",
-    )
+    return {
+        "judul": track.get("name", "?"),
+        "artis": artis,
+        "album": album,
+        "durasi": int(track.get("duration_ms", 0) // 1000),
+        "url": track.get("external_urls", {}).get("spotify", ""),
+        "thumbnail": cover,
+        "query": f"{artis} - {track.get('name', '')}",
+    }
 
 
-async def ambil_spotify(jenis: str, sid: str, requester_id: int) -> list[Lagu]:
-    """Kembalikan daftar lagu dari link Spotify (track = 1 lagu)."""
+async def ambil_spotify(jenis: str, sid: str) -> list[dict]:
+    """Kembalikan daftar info lagu dari link Spotify (track = 1 lagu)."""
     if not SPOTIFY_OK:
         return []
     try:
         if jenis == "track":
             track = await asyncio.to_thread(sp.track, sid)
-            return [spotify_ke_lagu(track, requester_id)]
+            return [spotify_ke_info(track)]
         if jenis == "album":
             album = await asyncio.to_thread(sp.album, sid)
             return [
-                spotify_ke_lagu(t, requester_id)
+                spotify_ke_info(t)
                 for t in album.get("tracks", {}).get("items", [])
             ][:100]
         if jenis == "playlist":
-            hasil: list[Lagu] = []
+            hasil: list[dict] = []
             offset = 0
             while len(hasil) < 100:
                 page = await asyncio.to_thread(
@@ -344,7 +287,7 @@ async def ambil_spotify(jenis: str, sid: str, requester_id: int) -> list[Lagu]:
                 for it in items:
                     t = it.get("track")
                     if t:
-                        hasil.append(spotify_ke_lagu(t, requester_id))
+                        hasil.append(spotify_ke_info(t))
                 offset += len(items)
                 if len(items) < 100:
                     break
@@ -354,85 +297,37 @@ async def ambil_spotify(jenis: str, sid: str, requester_id: int) -> list[Lagu]:
     return []
 
 
-# ---------- Pemutar ----------
-def _buat_sumber_audio(path: str, volume: float):
-    """Buat sumber audio dengan jalur yang berbeda dari sebelumnya: ffmpeg
-    meng-encode Opus langsung (48 kHz stereo) dan discord.py meneruskan
-    paket Opus itu apa adanya ke voice channel — tanpa encode ulang lewat
-    opus encoder discord.py. Volume diatur lewat filter volume ffmpeg.
-    """
-    return discord.FFmpegOpusAudio(
-        path,
-        bitrate=128,
-        options=f"-vn -af volume={volume}",
-    )
-
-
-async def putar_berikutnya(guild_id: int):
-    g = get_musik(guild_id)
-    g.sedang = None
-    g.sedang_memutar = False
-    hapus_file_saat_ini(guild_id)
-    if not g.antrean or not g.voice or not g.voice.is_connected():
-        return
-    lagu = g.antrean.pop(0)
-    g.sedang = lagu
-
-    # Unduh audio-nya dulu (untuk lagu Spotify, cari dari judul+artis).
-    # File lokal diputar ffmpeg — tidak kena 403 googlevideo seperti URL stream.
-    target = lagu.url if (lagu.sumber == "youtube" and YOUTUBE_RE.search(lagu.url)) else lagu.query
-    info, path = await unduh_audio(target)
-    if not info or not path:
-        if g.channel_teks:
-            await g.channel_teks.send(
-                f"⚠️ Tidak ketemu audio untuk **{lagu.judul}** — dilewati ya."
-            )
-        await putar_berikutnya(guild_id)
-        return
-    # Lengkapi info dari hasil unduhan kalau dari Spotify belum lengkap
-    if not lagu.durasi:
-        lagu.durasi = int(info.get("duration") or 0)
-    if not lagu.thumbnail:
-        lagu.thumbnail = info.get("thumbnail", "")
-    if lagu.sumber == "search":
-        lagu.judul = info.get("title", lagu.judul)
-        lagu.artis = info.get("uploader", lagu.artis)
-        lagu.url = info.get("webpage_url", lagu.url)
-    g.file_saat_ini = path
-    try:
-        print(f"[audio] memutar {path} ({os.path.getsize(path)} bytes)")
-    except OSError:
-        print(f"[audio] memutar {path}")
-
-    def setelah_selesai(error):
-        if error:
-            print(f"[player] error: {error}")
-            # Jangan diam-diam: laporkan ke channel teks supaya user tahu
-            # kenapa lagunya tidak bersuara, bukan cuma ke log.
-            if g.channel_teks:
-                asyncio.run_coroutine_threadsafe(
-                    g.channel_teks.send(f"⚠️ Pemutar error: `{error}`"),
-                    bot.loop,
-                )
-        hapus_file_saat_ini(guild_id)
-        asyncio.run_coroutine_threadsafe(putar_berikutnya(guild_id), bot.loop)
-
-    source = _buat_sumber_audio(path, g.volume)
-    try:
-        g.voice.play(source, after=setelah_selesai)
-    except Exception as e:
-        print(f"[player] gagal play: {e}")
-        await putar_berikutnya(guild_id)
-        return
-    g.sedang_memutar = True
-    if g.channel_teks:
-        await g.channel_teks.send(embed=embed_sekarang(lagu, guild_id))
-
-
 # ---------- Bot ----------
 intents = discord.Intents.default()
 intents.voice_states = True
 bot = commands.Bot(command_prefix="!", intents=intents)
+
+
+async def hubungkan_node() -> bool:
+    """Hubungkan bot ke server Lavalink (sekali saja; wavelink akan
+    mencoba ulang sendiri kalau node sempat putus)."""
+    if wavelink.Pool.nodes:
+        return True
+    try:
+        node = wavelink.Node(
+            uri=f"http://{LAVALINK_HOST}:{LAVALINK_PORT}",
+            password=LAVALINK_PASSWORD,
+            # Tetap di voice channel seperti sebelumnya — jangan keluar
+            # sendiri kalau antrean habis atau semua orang keluar sebentar.
+            inactive_player_timeout=None,
+        )
+        await wavelink.Pool.connect(nodes=[node], client=bot)
+        print(f"[lavalink] node terhubung: {LAVALINK_HOST}:{LAVALINK_PORT}")
+        return True
+    except Exception as e:
+        print(f"[lavalink] gagal terhubung ({LAVALINK_HOST}:{LAVALINK_PORT}): {e}")
+        return False
+
+
+@tasks.loop(seconds=30)
+async def jaga_node():
+    if not wavelink.Pool.nodes:
+        await hubungkan_node()
 
 
 @bot.event
@@ -440,42 +335,103 @@ async def on_ready():
     await bot.tree.sync()
     print(f"Ashuna Music Bot online sebagai {bot.user} | Spotify: {'OK' if SPOTIFY_OK else 'belum dikonfigurasi'}")
     print(f"Slash commands: {len(bot.tree.get_commands())}")
-    # Diagnostik audio: tanpa libopus / ffmpeg, bot bisa masuk voice tapi bisu.
-    # (is_loaded() saja bisa False padahal library ada — opus baru dimuat saat
-    # Encoder pertama dibuat — jadi paksa muat dulu di sini.)
-    try:
-        discord.opus._load_default()
-    except Exception:
-        pass
-    print(f"[audio-check] opus loaded: {discord.opus.is_loaded()} | opus lib: {ctypes.util.find_library('opus')} | ffmpeg: {shutil.which('ffmpeg') or 'TIDAK KETEMU'}")
+    print(f"[lavalink] node: http://{LAVALINK_HOST}:{LAVALINK_PORT}")
+    await hubungkan_node()
+    if not jaga_node.is_running():
+        jaga_node.start()
 
 
-async def pastikan_voice(interaction: discord.Interaction) -> bool:
-    g = get_musik(interaction.guild_id)
-    channel = interaction.user.voice.channel
-    if g.voice and g.voice.is_connected():
-        if g.voice.channel.id != channel.id:
-            await g.voice.move_to(channel)
-    else:
+@bot.event
+async def on_wavelink_node_ready(payload: wavelink.NodeReadyEventPayload):
+    print(f"[lavalink] node siap: {payload.node.identifier} (resumed: {payload.resumed})")
+
+
+@bot.event
+async def on_wavelink_track_start(payload: wavelink.TrackStartEventPayload):
+    """Setiap lagu mulai (termasuk yang lanjut otomatis dari antrean):
+    kirim embed 'Sedang Diputar' ke channel teks."""
+    player = payload.player
+    if not player or not player.guild:
+        return
+    info = info_track(payload.track)
+    if info["is_test"]:
+        return
+    state = get_state(player.guild.id)
+    if state.channel_teks:
         try:
-            g.voice = await asyncio.wait_for(channel.connect(), timeout=15)
+            await state.channel_teks.send(
+                embed=embed_sekarang(payload.track, player, player.guild.id)
+            )
+        except Exception as e:
+            print(f"[nowplaying] gagal kirim embed: {e}")
+
+
+@bot.event
+async def on_wavelink_track_end(payload: wavelink.TrackEndEventPayload):
+    if payload.reason == "loadFailed":
+        print(f"[lavalink] track gagal dimuat, dilewati: {payload.track.title}")
+        player = payload.player
+        if player and player.guild:
+            state = get_state(player.guild.id)
+            if state.channel_teks:
+                try:
+                    await state.channel_teks.send(
+                        f"⚠️ **{payload.track.title}** gagal dimuat — dilewati ya."
+                    )
+                except Exception:
+                    pass
+
+
+@bot.event
+async def on_wavelink_track_exception(payload: wavelink.TrackExceptionEventPayload):
+    print(f"[lavalink] track exception: {payload.exception} (track: {payload.track.title})")
+
+
+@bot.event
+async def on_wavelink_track_stuck(payload: wavelink.TrackStuckEventPayload):
+    print(f"[lavalink] track stuck: {payload.track.title} (threshold: {payload.threshold_ms}ms)")
+
+
+async def pastikan_player(interaction: discord.Interaction) -> wavelink.Player | None:
+    """Pastikan bot ada di voice channel yang sama dengan user.
+    Mengembalikan wavelink.Player, atau None kalau gagal."""
+    state = get_state(interaction.guild_id)
+    channel = interaction.user.voice.channel
+    player = get_player(interaction.guild)
+    if player and player.connected:
+        if player.channel.id != channel.id:
+            await player.move_to(channel)
+    else:
+        if not wavelink.Pool.nodes:
+            await interaction.followup.send(
+                "⏳ Lavalink belum terhubung — tunggu beberapa detik lalu coba lagi ya~",
+                ephemeral=True,
+            )
+            return None
+        try:
+            player = await asyncio.wait_for(
+                channel.connect(cls=wavelink.Player), timeout=15
+            )
         except asyncio.TimeoutError:
             await interaction.followup.send(
                 "Tidak bisa masuk voice channel (timeout) — coba lagi ya~",
                 ephemeral=True,
             )
-            return False
+            return None
         except Exception as e:
-            # Kegagalan connect (mis. PyNaCl tidak terpasang / tidak ada izin
-            # Connect) harus dilaporkan, bukan dibiarkan gantung.
+            # Kegagalan connect (mis. tidak ada izin Connect) harus
+            # dilaporkan, bukan dibiarkan gantung.
             print(f"[voice] gagal connect: {e}")
             traceback.print_exc()
             await interaction.followup.send(
                 f"Tidak bisa masuk voice channel: {e}", ephemeral=True
             )
-            return False
-    g.channel_teks = interaction.channel
-    return True
+            return None
+        # Antrean jalan otomatis ke lagu berikut (tanpa rekomendasi).
+        player.autoplay = wavelink.AutoPlayMode.partial
+        await player.set_volume(state.volume * 10)
+    state.channel_teks = interaction.channel
+    return player
 
 
 @bot.tree.error
@@ -509,11 +465,18 @@ async def play(interaction: discord.Interaction, masukan: str):
         )
         return
     await interaction.response.defer()
-    if not await pastikan_voice(interaction):
+    if not wavelink.Pool.nodes:
+        await interaction.followup.send(
+            "⏳ Lavalink belum terhubung — tunggu beberapa detik lalu coba lagi ya~",
+            ephemeral=True,
+        )
         return
-    g = get_musik(interaction.guild_id)
-    requester = interaction.user.id
-    lagu_baru: list[Lagu] = []
+    player = await pastikan_player(interaction)
+    if not player:
+        return
+    requester_id = interaction.user.id
+    tracks: list[wavelink.Playable] = []
+    total = 0
 
     m = SPOTIFY_RE.search(masukan)
     if m:
@@ -526,83 +489,97 @@ async def play(interaction: discord.Interaction, masukan: str):
             )
             return
         jenis, sid = m.group(1), m.group(2)
-        lagu_baru = await ambil_spotify(jenis, sid, requester)
-        if not lagu_baru:
+        info_sp = await ambil_spotify(jenis, sid)
+        if not info_sp:
             await interaction.followup.send(
                 "Hmm, link Spotify-nya tidak bisa dibaca. Coba link track / playlist / album lain ya."
             )
             return
-    elif YOUTUBE_RE.search(masukan):
-        info = await cari_dengan_timeout(masukan)
-        if not info:
+        total = len(info_sp)
+        hasil_cari = await cari_banyak([x["query"] for x in info_sp])
+        for info, t in zip(info_sp, hasil_cari):
+            if not t:
+                continue
+            isi_extras(
+                t, requester_id=requester_id, judul=info["judul"],
+                artis=info["artis"], album=info["album"],
+                thumbnail=info["thumbnail"], sumber="spotify", url=info["url"],
+            )
+            tracks.append(t)
+        if not tracks:
             await interaction.followup.send(
-                "Link YouTube-nya tidak bisa dibuka — mungkin YouTube sedang "
-                "memblokir server bot. Coba lagi sebentar, atau pakai judul lagunya~"
+                "Tidak ketemu audio untuk lagu-lagu Spotify itu — Lavalink tidak "
+                "merespons. Coba lagi sebentar ya~"
             )
             return
-        lagu_baru = [Lagu(
-            judul=info.get("title", "?"),
-            artis=info.get("uploader", "-"),
-            durasi=int(info.get("duration") or 0),
-            url=info.get("webpage_url", masukan),
-            thumbnail=info.get("thumbnail", ""),
-            query=masukan,
-            requester_id=requester,
-            sumber="youtube",
-        )]
-    else:
-        info = await cari_audio(masukan)
-        if not info:
+    elif YOUTUBE_RE.search(masukan) or URL_RE.match(masukan):
+        # Link langsung (YouTube / SoundCloud / lainnya) — Lavalink yang resolve.
+        daftar = await cari_track(masukan)
+        if not daftar:
             await interaction.followup.send(
-                f"Tidak ketemu audio untuk \"{masukan}\" — YouTube & SoundCloud "
+                "Link-nya tidak bisa dibuka — mungkin sumbernya sedang memblokir "
+                "server bot. Coba lagi sebentar, atau pakai judul lagunya~"
+            )
+            return
+        daftar = daftar[:100]
+        sumber_link = (
+            "youtube" if YOUTUBE_RE.search(masukan)
+            else ("soundcloud" if "soundcloud.com" in masukan else "search")
+        )
+        for t in daftar:
+            isi_extras(t, requester_id=requester_id, sumber=sumber_link)
+        tracks = daftar
+        total = len(tracks)
+    else:
+        daftar = await cari_track(masukan)
+        if not daftar:
+            await interaction.followup.send(
+                f"Tidak ketemu audio untuk \"{masukan}\" — SoundCloud & YouTube "
                 "sama-sama tidak merespons. Coba lagi sebentar ya~"
             )
             return
-        lagu_baru = [Lagu(
-            judul=info.get("title", masukan),
-            artis=info.get("uploader", "-"),
-            durasi=int(info.get("duration") or 0),
-            url=info.get("webpage_url", ""),
-            thumbnail=info.get("thumbnail", ""),
-            query=masukan,
-            requester_id=requester,
-            sumber="search",
-        )]
+        t = daftar[0]
+        isi_extras(t, requester_id=requester_id, sumber="search")
+        tracks = [t]
+        total = 1
 
-    g.antrean.extend(lagu_baru)
-    if len(lagu_baru) == 1:
-        lagu = lagu_baru[0]
-        posisi = len(g.antrean)
-        if g.sedang_memutar:
+    was_playing = player.playing or player.paused
+    player.queue.put(tracks)
+    if not was_playing and len(player.queue) > 0:
+        pertama = player.queue.get()
+        await player.play(pertama)
+
+    if len(tracks) == 1:
+        info = info_track(tracks[0])
+        if was_playing:
             embed = discord.Embed(
                 title="➕ Ditambahkan ke Antrean",
-                description=f"**[{lagu.judul}]({lagu.url})**" if lagu.url else f"**{lagu.judul}**",
+                description=f"**[{info['judul']}]({info['url']})**" if info["url"] else f"**{info['judul']}**",
                 color=discord.Color.blurple(),
             )
-            embed.add_field(name="🎤 Artis", value=lagu.artis, inline=True)
-            embed.add_field(name="⏱️ Durasi", value=format_durasi(lagu.durasi), inline=True)
-            embed.add_field(name="🔢 Posisi antrean", value=f"#{posisi}", inline=True)
-            if lagu.thumbnail:
-                embed.set_thumbnail(url=lagu.thumbnail)
+            embed.add_field(name="🎤 Artis", value=info["artis"], inline=True)
+            embed.add_field(name="⏱️ Durasi", value=format_durasi(info["durasi"]), inline=True)
+            embed.add_field(name="🔢 Posisi antrean", value=f"#{len(player.queue)}", inline=True)
+            if info["thumbnail"]:
+                embed.set_thumbnail(url=info["thumbnail"])
             await interaction.followup.send(embed=embed)
         else:
             await interaction.followup.send(
-                f"🎵 Memutar **{lagu.judul}** — {lagu.artis}~"
+                f"🎵 Memutar **{info['judul']}** — {info['artis']}~"
             )
     else:
+        tambahan = f" ({total - len(tracks)} tidak ketemu)" if total > len(tracks) else ""
         await interaction.followup.send(
-            f"🎵 Menambahkan **{len(lagu_baru)} lagu** dari Spotify ke antrean~ "
-            f"({lagu_baru[0].judul} dkk.)"
+            f"🎵 Menambahkan **{len(tracks)} lagu** ke antrean~{tambahan} "
+            f"({info_track(tracks[0])['judul']} dkk.)"
         )
-    if not g.sedang_memutar:
-        await putar_berikutnya(interaction.guild_id)
 
 
 @bot.tree.command(name="skip", description="Lewati lagu yang sedang diputar")
 async def skip(interaction: discord.Interaction):
-    g = get_musik(interaction.guild_id)
-    if g.voice and g.voice.is_playing():
-        g.voice.stop()
+    player = get_player(interaction.guild)
+    if player and (player.playing or player.paused):
+        await player.skip()
         await interaction.response.send_message("⏭️ Lagu dilewati~")
     else:
         await interaction.response.send_message("Tidak ada lagu yang sedang diputar~", ephemeral=True)
@@ -610,19 +587,19 @@ async def skip(interaction: discord.Interaction):
 
 @bot.tree.command(name="stop", description="Berhenti & bersihkan antrean")
 async def stop(interaction: discord.Interaction):
-    g = get_musik(interaction.guild_id)
-    g.antrean.clear()
-    if g.voice and (g.voice.is_playing() or g.voice.is_paused()):
-        g.voice.stop()
-    hapus_file_saat_ini(interaction.guild_id)
+    player = get_player(interaction.guild)
+    if player:
+        player.queue.clear()
+        if player.playing or player.paused:
+            await player.skip()
     await interaction.response.send_message("⏹️ Musik berhenti & antrean dibersihkan~")
 
 
 @bot.tree.command(name="pause", description="Jeda lagu")
 async def pause(interaction: discord.Interaction):
-    g = get_musik(interaction.guild_id)
-    if g.voice and g.voice.is_playing():
-        g.voice.pause()
+    player = get_player(interaction.guild)
+    if player and player.playing:
+        await player.pause(True)
         await interaction.response.send_message("⏸️ Dijeda~")
     else:
         await interaction.response.send_message("Tidak ada lagu yang sedang diputar~", ephemeral=True)
@@ -630,9 +607,9 @@ async def pause(interaction: discord.Interaction):
 
 @bot.tree.command(name="resume", description="Lanjutkan lagu yang dijeda")
 async def resume(interaction: discord.Interaction):
-    g = get_musik(interaction.guild_id)
-    if g.voice and g.voice.is_paused():
-        g.voice.resume()
+    player = get_player(interaction.guild)
+    if player and player.paused:
+        await player.pause(False)
         await interaction.response.send_message("▶️ Dilanjutkan~")
     else:
         await interaction.response.send_message("Tidak ada lagu yang dijeda~", ephemeral=True)
@@ -640,20 +617,23 @@ async def resume(interaction: discord.Interaction):
 
 @bot.tree.command(name="queue", description="Lihat antrean lagu")
 async def queue(interaction: discord.Interaction):
-    g = get_musik(interaction.guild_id)
+    player = get_player(interaction.guild)
     embed = discord.Embed(title="📜 Antrean Musik", color=discord.Color.blurple())
-    if g.sedang:
+    if player and player.current:
+        info = info_track(player.current)
         embed.add_field(
             name="🎵 Sedang diputar",
-            value=f"**{g.sedang.judul}** — {g.sedang.artis} ({format_durasi(g.sedang.durasi)})",
+            value=f"**{info['judul']}** — {info['artis']} ({format_durasi(info['durasi'])})",
             inline=False,
         )
-    if g.antrean:
+    daftar = list(player.queue)[:10] if player else []
+    if daftar:
         baris = []
-        for i, lagu in enumerate(g.antrean[:10], start=1):
-            baris.append(f"`{i}.` **{lagu.judul}** — {lagu.artis} ({format_durasi(lagu.durasi)})")
-        if len(g.antrean) > 10:
-            baris.append(f"...dan {len(g.antrean) - 10} lagu lagi")
+        for i, t in enumerate(daftar, start=1):
+            info = info_track(t)
+            baris.append(f"`{i}.` **{info['judul']}** — {info['artis']} ({format_durasi(info['durasi'])})")
+        if player and len(player.queue) > 10:
+            baris.append(f"...dan {len(player.queue) - 10} lagu lagi")
         embed.add_field(name="⏭️ Berikutnya", value="\n".join(baris), inline=False)
     else:
         embed.add_field(name="⏭️ Berikutnya", value="Antrean kosong~", inline=False)
@@ -662,9 +642,11 @@ async def queue(interaction: discord.Interaction):
 
 @bot.tree.command(name="nowplaying", description="Info lagu yang sedang diputar")
 async def nowplaying(interaction: discord.Interaction):
-    g = get_musik(interaction.guild_id)
-    if g.sedang and g.sedang_memutar:
-        await interaction.response.send_message(embed=embed_sekarang(g.sedang, interaction.guild_id))
+    player = get_player(interaction.guild)
+    if player and player.current and (player.playing or player.paused):
+        await interaction.response.send_message(
+            embed=embed_sekarang(player.current, player, interaction.guild_id)
+        )
     else:
         await interaction.response.send_message("Tidak ada lagu yang sedang diputar~", ephemeral=True)
 
@@ -672,22 +654,22 @@ async def nowplaying(interaction: discord.Interaction):
 @bot.tree.command(name="volume", description="Atur volume bot (0-100)")
 @app_commands.describe(level="Volume 0 sampai 100")
 async def volume(interaction: discord.Interaction, level: int):
-    g = get_musik(interaction.guild_id)
+    state = get_state(interaction.guild_id)
     level = max(0, min(100, level))
-    g.volume = level / 100
-    # Volume diterapkan lewat filter ffmpeg saat lagu dibuat, jadi berlaku
-    # untuk lagu berikutnya (atau putar ulang lagu yang sedang jalan).
-    await interaction.response.send_message(f"🔊 Volume diatur ke {level}% (berlaku untuk lagu berikutnya)~")
+    state.volume = level
+    player = get_player(interaction.guild)
+    if player:
+        # Lavalink memakai skala 0-1000 — berlaku langsung, juga saat lagu jalan.
+        await player.set_volume(level * 10)
+    await interaction.response.send_message(f"🔊 Volume diatur ke {level}%~")
 
 
 @bot.tree.command(name="leave", description="Bot keluar dari voice channel")
 async def leave(interaction: discord.Interaction):
-    g = get_musik(interaction.guild_id)
-    g.antrean.clear()
-    hapus_file_saat_ini(interaction.guild_id)
-    if g.voice and g.voice.is_connected():
-        await g.voice.disconnect()
-        g.voice = None
+    player = get_player(interaction.guild)
+    if player and player.connected:
+        player.queue.clear()
+        await player.disconnect()
         await interaction.response.send_message("👋 Ashuna keluar dari voice channel~")
     else:
         await interaction.response.send_message("Aku tidak sedang di voice channel~", ephemeral=True)
@@ -710,67 +692,56 @@ async def music_help(interaction: discord.Interaction):
             "📜 `/queue` — Lihat antrean\n"
             "🎵 `/nowplaying` — Info lagu yang sedang diputar\n"
             "🔊 `/volume <0-100>` — Atur volume\n"
-            "🔔 `/testsuara` — Putar nada beep 5 detik untuk cek suara\n"
+            "🔔 `/testsuara` — Putar nada beep untuk cek suara\n"
             "👋 `/leave` — Keluar dari voice\n\n"
             "Catatan: link Spotify dibaca infonya dari API Spotify, audionya "
-            "diputar dari YouTube — karena Spotify tidak mengizinkan bot memutar "
-            "audio langsung dari server mereka."
+            "diputar lewat Lavalink (seperti Jockie Music) — karena Spotify "
+            "tidak mengizinkan bot memutar audio langsung dari server mereka."
         ),
         color=discord.Color.pink(),
     )
     await interaction.response.send_message(embed=embed)
 
 
-@bot.tree.command(name="testsuara", description="Putar nada tes (beep 5 detik) untuk cek suara bot")
+@bot.tree.command(name="testsuara", description="Putar nada tes (beep) untuk cek suara bot")
 async def testsuara(interaction: discord.Interaction):
-    """Nada tes: beep 880 Hz selama 5 detik, dibuat langsung di server
-    dengan ffmpeg — tanpa unduh lagu apa pun. Kalau beep ini terdengar,
-    jalur suara bot (ffmpeg → voice) sudah benar; kalau tidak terdengar,
-    masalahnya ada di transmisi / aplikasi Discord pengguna, bukan di lagu.
-    """
+    """Nada tes: beep singkat dari URL publik, diputar lewat Lavalink —
+    tanpa pencarian lagu. Kalau beep ini terdengar, jalur suara bot
+    (Lavalink → voice) sudah benar; kalau tidak, masalahnya ada di
+    transmisi / aplikasi Discord pengguna, bukan di lagu."""
     if not interaction.user.voice or not interaction.user.voice.channel:
         await interaction.response.send_message(
             "Masuk dulu ke voice channel ya, baru aku bisa ikut~ 🎤", ephemeral=True
         )
         return
     await interaction.response.defer()
-    if not await pastikan_voice(interaction):
+    if not wavelink.Pool.nodes:
+        await interaction.followup.send(
+            "⏳ Lavalink belum terhubung — tunggu beberapa detik lalu coba lagi ya~",
+            ephemeral=True,
+        )
         return
-    g = get_musik(interaction.guild_id)
-    if g.voice and (g.voice.is_playing() or g.voice.is_paused()):
+    player = await pastikan_player(interaction)
+    if not player:
+        return
+    if player.playing or player.paused:
         await interaction.followup.send(
             "Lagu sedang jalan — /stop dulu, baru /testsuara ya~", ephemeral=True
         )
         return
-    tone_path = "/tmp/ashuna-music/nada-tes.wav"
     try:
-        await asyncio.to_thread(
-            subprocess.run,
-            ["ffmpeg", "-y", "-f", "lavfi", "-i",
-             "sine=frequency=880:duration=5",
-             "-ar", "48000", "-ac", "2", tone_path],
-            check=True, capture_output=True, timeout=30,
-        )
+        daftar = await cari_track(BEEP_URL)
     except Exception as e:
-        print(f"[testsuara] gagal buat nada: {e}")
-        await interaction.followup.send("⚠️ Gagal membuat nada tes.")
+        print(f"[testsuara] gagal cari beep: {e}")
+        await interaction.followup.send("⚠️ Gagal memuat nada tes.")
         return
-
-    def setelah_tone(error):
-        try:
-            os.remove(tone_path)
-        except OSError:
-            pass
-        if error:
-            print(f"[testsuara] error: {error}")
-
-    try:
-        g.voice.play(_buat_sumber_audio(tone_path, 1.0), after=setelah_tone)
-    except Exception as e:
-        print(f"[testsuara] gagal play: {e}")
-        await interaction.followup.send(f"⚠️ Gagal memutar nada tes: `{e}`")
+    if not daftar:
+        await interaction.followup.send("⚠️ Nada tes tidak ketemu.")
         return
-    await interaction.followup.send("🔔 Nada tes diputar 5 detik — dengarkan beep-nya!")
+    tone = daftar[0]
+    isi_extras(tone, requester_id=interaction.user.id, judul="Nada Tes", sumber="http", is_test=True)
+    await player.play(tone)
+    await interaction.followup.send("🔔 Nada tes (beep) diputar — dengarkan baik-baik!")
 
 
 if __name__ == "__main__":

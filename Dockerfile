@@ -1,12 +1,8 @@
-# Railway memakai Dockerfile ini untuk build (Railpack mengabaikan nixpacks.toml,
-# jadi FFmpeg harus dipasang di sini, bukan lewat nixpacks).
+# Railway memakai Dockerfile ini untuk build (Railpack mengabaikan nixpacks.toml).
+# Bot ini TIDAK lagi memproses audio sendiri — semua audio ditangani server
+# Lavalink terpisah (service "lavalink"), jadi ffmpeg / libopus tidak
+# dibutuhkan di container bot.
 FROM python:3.13-slim
-
-# ffmpeg (untuk memutar audio) + libopus0 (untuk encode Opus discord.py,
-# wajib ada meski ffmpeg sudah membawanya — dipasang eksplisit supaya jelas).
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg libopus0 \
-    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY requirements.txt .
