@@ -13,11 +13,34 @@ plugins:
     allowSearch: true
     allowDirectVideoIds: true
     allowDirectPlaylistIds: true
+    # Urutan klien yang dicoba saat memuat stream audio. MUSIC (YouTube
+    # Music) paling penting untuk lagu — daftar klien default Lavalink
+    # tidak menyertakannya, padahal klien inilah yang paling sering lolos
+    # untuk konten musik.
+    clients:
+      - MUSIC
+      - ANDROID
+      - WEB
+      - WEBEMBEDDED
+      - ANDROID_VR
+      - TV
+      - MWEB
+    # Sign-in YouTube sekali (TV device flow) supaya video yang minta
+    # login tetap bisa diputar. Kalau belum ditautkan, Lavalink mencetak
+    # kode aktivasi di log saat start — refreshToken diisi setelah akun
+    # ditautkan, lalu restart Lavalink.
+    oauth:
+      enabled: true
 
 lavalink:
   plugins:
-    # YouTube di Lavalink 4 berasal dari plugin ini (sumber built-in sudah dihapus).
-    - dependency: "dev.lavalink.youtube:youtube-plugin:1.18.1"
+    # Build snapshot terbaru (commit e41dd95, 13 Nov 2026) — lebih baru dari
+    # rilis 1.18.2 (27 Jul 2026) dan berisi perbaikan yang menyebabkan
+    # "All clients failed" di 1.18.1: cipher connection starvation,
+    # klien TV (User-Agent PS4), dan visitor data refresh.
+    - dependency: "dev.lavalink.youtube:youtube-plugin:e41dd95f8bd134b51e75080fb28cc805fecb431a"
+      repository: "https://maven.lavalink.dev/snapshots"
+      snapshot: true
   server:
     password: ${LAVALINK_PASSWORD:ashuna-lavalink-pass}
     sources:
