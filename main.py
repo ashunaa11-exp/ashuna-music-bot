@@ -185,6 +185,50 @@ def embed_sekarang(track: wavelink.Playable, player: wavelink.Player, guild_id: 
     return embed
 
 
+def embed_antrean(player) -> discord.Embed:
+    """Kartu antrean mengikuti gaya template yang sama dengan kartu
+    'Sedang Diputar': judul kapital, garis pemisah, label kapital +
+    nilai, tanpa field terpisah."""
+    garis = "────────────────────"
+    baris = [garis]
+    if player and player.current:
+        info = info_track(player.current)
+        baris.append("SEDANG DIPUTAR")
+        if info["url"]:
+            baris.append(f"[{info['judul']}]({info['url']})")
+        else:
+            baris.append(info["judul"])
+        baris.append("")
+        baris.append("ARTIST")
+        baris.append(info["artis"] or "-")
+        baris.append("")
+        baris.append("DURASI")
+        baris.append("LIVE" if info["is_stream"] else format_durasi(info["durasi"]))
+        baris.append("")
+    daftar = list(player.queue)[:10] if player else []
+    baris.append("BERIKUTNYA")
+    if daftar:
+        for i, t in enumerate(daftar, start=1):
+            info = info_track(t)
+            dur = "LIVE" if info["is_stream"] else format_durasi(info["durasi"])
+            if info["artis"]:
+                baris.append(f"{i}. {info['judul']} — {info['artis']} ({dur})")
+            else:
+                baris.append(f"{i}. {info['judul']} ({dur})")
+        if player and len(player.queue) > 10:
+            baris.append(f"...dan {len(player.queue) - 10} lagu lagi")
+    else:
+        baris.append("Tidak ada lagu menunggu")
+    baris.append(garis)
+    embed = discord.Embed(
+        title="ANTREAN MUSIK",
+        description="\n".join(baris),
+        color=discord.Color.from_rgb(255, 200, 0),
+    )
+    embed.set_footer(text="ASHUNA MUSIC • /queue untuk lihat antrean")
+    return embed
+
+
 def isi_extras(track: wavelink.Playable, *, requester_id: int, judul=None, artis=None,
                album=None, thumbnail=None, sumber="search", url=None, is_test=False):
     """Simpan info tambahan di track (ikut terkirim ke Lavalink sebagai
@@ -673,26 +717,7 @@ async def resume(interaction: discord.Interaction):
 @bot.tree.command(name="queue", description="Lihat antrean lagu")
 async def queue(interaction: discord.Interaction):
     player = get_player(interaction.guild)
-    embed = discord.Embed(title="📜 Antrean Musik", color=discord.Color.blurple())
-    if player and player.current:
-        info = info_track(player.current)
-        embed.add_field(
-            name="🎵 Sedang diputar",
-            value=f"**{info['judul']}** — {info['artis']} ({format_durasi(info['durasi'])})",
-            inline=False,
-        )
-    daftar = list(player.queue)[:10] if player else []
-    if daftar:
-        baris = []
-        for i, t in enumerate(daftar, start=1):
-            info = info_track(t)
-            baris.append(f"`{i}.` **{info['judul']}** — {info['artis']} ({format_durasi(info['durasi'])})")
-        if player and len(player.queue) > 10:
-            baris.append(f"...dan {len(player.queue) - 10} lagu lagi")
-        embed.add_field(name="⏭️ Berikutnya", value="\n".join(baris), inline=False)
-    else:
-        embed.add_field(name="⏭️ Berikutnya", value="Antrean kosong~", inline=False)
-    await interaction.response.send_message(embed=embed)
+    await interaction.response.send_message(embed=embed_antrean(player))
 
 
 @bot.tree.command(name="nowplaying", description="Info lagu yang sedang diputar")
