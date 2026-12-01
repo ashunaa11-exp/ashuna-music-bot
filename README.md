@@ -38,6 +38,15 @@ Di telinga hasilnya sama, dan keterangan lagunya tetap dari Spotify.
 | `/testsuara` | Putar nada beep untuk cek suara |
 | `/leave` | Bot keluar dari voice channel |
 | `/music` | Bantuan |
+| `/playlist buat <nama>` | Buat playlist baru dengan nama sendiri (per server) |
+| `/playlist tambah <nama> <judul/link>` | Tambah lagu ke playlist (judul, link YouTube, atau link Spotify) |
+| `/playlist putar <nama>` | Putar semua lagu di playlist |
+| `/playlist lihat <nama>` | Lihat isi playlist |
+| `/playlist daftar` | Lihat semua playlist di server ini |
+| `/playlist hapus <nama>` | Hapus playlist |
+| `/playlist hapuslagu <nama> <nomor>` | Hapus satu lagu dari playlist |
+
+Playlist disimpan di `playlists.json` di server bot (maks. 20 playlist per server, 100 lagu per playlist). Catatan: filesystem Railway hilang setiap redeploy, jadi playlist ikut hilang saat bot di-redeploy — supaya permanen, simpan file itu di volume persisten (atur `PLAYLIST_FILE` ke path di volume itu).
 
 `/play` menerima:
 - Link **track Spotify** — 1 lagu

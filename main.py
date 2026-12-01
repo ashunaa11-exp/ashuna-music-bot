@@ -18,6 +18,8 @@
 #   /testsuara - putar nada beep untuk cek suara
 #   /leave  - bot keluar dari voice channel
 #   /music  - bantuan
+#   /playlist buat|tambah|putar|lihat|daftar|hapus|hapuslagu - playlist
+#             dengan nama sendiri (per server, disimpan di playlists.json)
 #
 # Env (.env):
 #   DISCORD_TOKEN=...            (wajib)
@@ -31,6 +33,7 @@
 # salin Client ID & Client Secret. Tidak perlu Premium, tidak perlu bayar.
 
 import asyncio
+import json
 import os
 import re
 import traceback
@@ -98,6 +101,58 @@ def get_state(guild_id: int) -> GuildState:
     if guild_id not in guilds:
         guilds[guild_id] = GuildState()
     return guilds[guild_id]
+
+
+# ---------- Playlist (nama custom, lagu bisa ditumpuk) ----------
+# Disimpan di playlists.json di direktori kerja bot, per server (guild).
+# Format: {"<guild_id>": {"<nama>": {"dibuat_oleh": <user_id>,
+#            "lagu": [{"query", "judul", "artis", "durasi", "url"}]}}}
+# CATATAN: filesystem Railway hilang setiap redeploy, jadi playlist akan
+# ikut hilang saat bot di-redeploy. Supaya permanen, simpan file ini di
+# volume persisten (atur PLAYLIST_FILE ke path di volume itu).
+PLAYLIST_FILE = os.getenv("PLAYLIST_FILE", "playlists.json")
+BATAS_LAGU_PLAYLIST = 100
+BATAS_PLAYLIST_SERVER = 20
+
+playlist_data: dict = {}
+
+
+def muat_playlist() -> dict:
+    try:
+        with open(PLAYLIST_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except Exception as e:
+        print(f"[playlist] gagal muat {PLAYLIST_FILE}: {e}")
+        return {}
+
+
+def simpan_playlist() -> None:
+    try:
+        with open(PLAYLIST_FILE, "w", encoding="utf-8") as f:
+            json.dump(playlist_data, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"[playlist] gagal simpan {PLAYLIST_FILE}: {e}")
+
+
+def playlist_server(guild_id: int) -> dict:
+    return playlist_data.setdefault(str(guild_id), {})
+
+
+def cari_playlist(guild_id: int, nama: str):
+    """Cari playlist berdasarkan nama (tidak peka huruf besar/kecil).
+    Kembalikan (nama_asli, data) atau (None, None)."""
+    daftar = playlist_server(guild_id)
+    kunci = nama.strip().lower()
+    for nama_asli, data in daftar.items():
+        if nama_asli.lower() == kunci:
+            return nama_asli, data
+    return None, None
+
+
+playlist_data = muat_playlist()
 
 
 def get_player(guild: discord.Guild) -> wavelink.Player | None:
@@ -900,8 +955,14 @@ async def music_help(interaction: discord.Interaction):
             "🎵 `/nowplaying` — Info lagu yang sedang diputar\n"
             "🔊 `/volume <0-100>` — Atur volume\n"
             "🔔 `/testsuara` — Putar nada beep untuk cek suara\n"
-            "👋 `/leave` — Keluar dari voice\n\n"
-            "Catatan: link Spotify dibaca infonya dari API Spotify, audionya "
+            "👋 `/leave` — Keluar dari voice\n"
+            "🎶 `/playlist buat <nama>` — Buat playlist dengan nama sendiri\n"
+            "🎶 `/playlist tambah <nama> <judul/link>` — Tambah lagu ke playlist\n"
+            "🎶 `/playlist putar <nama>` — Putar semua lagu di playlist\n"
+            "🎶 `/playlist lihat <nama>` • `/playlist daftar` — Lihat isi / semua playlist\n"
+            "🎶 `/playlist hapus <nama>` • `/playlist hapuslagu <nama> <nomor>` — Hapus\n\n"
+            "Catatan: playlist disimpan di server bot, jadi ikut hilang kalau bot di-redeploy. "
+            "Link Spotify dibaca infonya dari API Spotify, audionya "
             "diputar lewat Lavalink (seperti Jockie Music) — karena Spotify "
             "tidak mengizinkan bot memutar audio langsung dari server mereka."
         ),
@@ -949,6 +1010,299 @@ async def testsuara(interaction: discord.Interaction):
     isi_extras(tone, requester_id=interaction.user.id, judul="Nada Tes", sumber="http", is_test=True)
     await player.play(tone)
     await interaction.followup.send("🔔 Nada tes (beep) diputar — dengarkan baik-baik!")
+
+
+# ---------- Playlist: nama custom, lagu bisa ditumpuk ----------
+playlist_group = app_commands.Group(
+    name="playlist", description="Kelola playlist musik (nama bebas, lagu bisa ditumpuk)"
+)
+
+
+@playlist_group.command(name="buat", description="Buat playlist baru dengan nama sendiri")
+@app_commands.describe(nama="Nama playlist, mis. Chill Malam")
+async def playlist_buat(interaction: discord.Interaction, nama: str):
+    nama = nama.strip()
+    if not nama:
+        await interaction.response.send_message(
+            "Namanya tidak boleh kosong ya~", ephemeral=True
+        )
+        return
+    if len(nama) > 50:
+        await interaction.response.send_message(
+            "Nama playlist maksimal 50 karakter ya~", ephemeral=True
+        )
+        return
+    daftar = playlist_server(interaction.guild_id)
+    ada, _ = cari_playlist(interaction.guild_id, nama)
+    if ada:
+        await interaction.response.send_message(
+            f"Playlist **{ada}** sudah ada. Pakai nama lain ya~", ephemeral=True
+        )
+        return
+    if len(daftar) >= BATAS_PLAYLIST_SERVER:
+        await interaction.response.send_message(
+            f"Server ini sudah punya {BATAS_PLAYLIST_SERVER} playlist (maksimal). "
+            "Hapus dulu yang tidak dipakai ya~",
+            ephemeral=True,
+        )
+        return
+    daftar[nama] = {"dibuat_oleh": interaction.user.id, "lagu": []}
+    simpan_playlist()
+    await interaction.response.send_message(
+        f"✅ Playlist **{nama}** dibuat! Tambah lagu dengan "
+        f"`/playlist tambah {nama} <judul/link>`~"
+    )
+
+
+@playlist_group.command(name="tambah", description="Tambah lagu ke playlist")
+@app_commands.describe(
+    nama="Nama playlist",
+    lagu="Judul lagu, link YouTube, atau link Spotify (track/playlist/album)",
+)
+async def playlist_tambah(interaction: discord.Interaction, nama: str, lagu: str):
+    nama_asli, data = cari_playlist(interaction.guild_id, nama)
+    if not data:
+        await interaction.response.send_message(
+            f"Playlist **{nama}** tidak ketemu. Buat dulu dengan "
+            f"`/playlist buat {nama}` ya~",
+            ephemeral=True,
+        )
+        return
+    if len(data["lagu"]) >= BATAS_LAGU_PLAYLIST:
+        await interaction.response.send_message(
+            f"Playlist **{nama_asli}** sudah penuh ({BATAS_LAGU_PLAYLIST} lagu).",
+            ephemeral=True,
+        )
+        return
+    await interaction.response.defer()
+    # Resolve masukan seperti /play: link Spotify dibaca infonya dulu,
+    # sisanya (judul / link YouTube) dicari langsung lewat Lavalink.
+    info_lagu: list[dict] = []
+    m = SPOTIFY_RE.search(lagu)
+    if m:
+        if not SPOTIFY_OK:
+            await interaction.followup.send(
+                "Link Spotify butuh kredensial API Spotify dulu~ (lihat /music)",
+                ephemeral=True,
+            )
+            return
+        info_sp = await ambil_spotify(m.group(1), m.group(2))
+        if not info_sp:
+            await interaction.followup.send(
+                "Hmm, link Spotify-nya tidak bisa dibaca. Coba link lain ya."
+            )
+            return
+        hasil = await cari_banyak([x["query"] for x in info_sp])
+        for info, t in zip(info_sp, hasil):
+            if not t:
+                continue
+            d = info_track(t)
+            info_lagu.append({
+                "query": info["query"],
+                "judul": info["judul"],
+                "artis": info["artis"],
+                "durasi": d["durasi"],
+                "url": info["url"],
+            })
+    else:
+        daftar = await cari_track(lagu)
+        if not daftar:
+            await interaction.followup.send(
+                f"Tidak ketemu audio untuk \"{lagu}\" — coba judul/link lain ya~"
+            )
+            return
+        d = info_track(daftar[0])
+        info_lagu.append({
+            "query": lagu,
+            "judul": d["judul"],
+            "artis": d["artis"],
+            "durasi": d["durasi"],
+            "url": d["url"],
+        })
+    if not info_lagu:
+        await interaction.followup.send(
+            "Tidak ketemu audio untuk lagu itu — Lavalink tidak merespons. "
+            "Coba lagi sebentar ya~"
+        )
+        return
+    # Jangan lewati batas playlist (link Spotify playlist/album bisa banyak).
+    sisa = BATAS_LAGU_PLAYLIST - len(data["lagu"])
+    info_lagu = info_lagu[:sisa]
+    data["lagu"].extend(info_lagu)
+    simpan_playlist()
+    if len(info_lagu) == 1:
+        satu = info_lagu[0]
+        await interaction.followup.send(
+            f"✅ **{satu['judul']}** — {satu['artis']} ditambahkan ke playlist "
+            f"**{nama_asli}** (lagu ke-{len(data['lagu'])})."
+        )
+    else:
+        await interaction.followup.send(
+            f"✅ {len(info_lagu)} lagu ditambahkan ke playlist **{nama_asli}** "
+            f"(sekarang {len(data['lagu'])} lagu)."
+        )
+
+
+@playlist_group.command(name="putar", description="Putar semua lagu di playlist")
+@app_commands.describe(nama="Nama playlist")
+async def playlist_putar(interaction: discord.Interaction, nama: str):
+    if not interaction.user.voice or not interaction.user.voice.channel:
+        await interaction.response.send_message(
+            "Masuk dulu ke voice channel ya, baru aku bisa ikut~ 🎤", ephemeral=True
+        )
+        return
+    nama_asli, data = cari_playlist(interaction.guild_id, nama)
+    if not data:
+        await interaction.response.send_message(
+            f"Playlist **{nama}** tidak ketemu. Lihat daftarnya dengan "
+            "`/playlist daftar` ya~",
+            ephemeral=True,
+        )
+        return
+    if not data["lagu"]:
+        await interaction.response.send_message(
+            f"Playlist **{nama_asli}** masih kosong. Tambah lagu dulu dengan "
+            f"`/playlist tambah {nama_asli} <judul/link>`~",
+            ephemeral=True,
+        )
+        return
+    await interaction.response.defer()
+    if not wavelink.Pool.nodes:
+        await interaction.followup.send(
+            "⏳ Lavalink belum terhubung — tunggu beberapa detik lalu coba lagi ya~",
+            ephemeral=True,
+        )
+        return
+    player = await pastikan_player(interaction)
+    if not player:
+        return
+    requester_id = interaction.user.id
+    hasil = await cari_banyak([lagu["query"] for lagu in data["lagu"]])
+    tracks: list[wavelink.Playable] = []
+    for lagu, t in zip(data["lagu"], hasil):
+        if not t:
+            continue
+        isi_extras(
+            t, requester_id=requester_id, judul=lagu["judul"],
+            artis=lagu["artis"], sumber="playlist", url=lagu["url"],
+        )
+        tracks.append(t)
+    if not tracks:
+        await interaction.followup.send(
+            "Tidak ketemu audio untuk lagu-lagu di playlist ini — Lavalink "
+            "tidak merespons. Coba lagi sebentar ya~"
+        )
+        return
+    was_playing = player.playing or player.paused
+    player.queue.put(tracks)
+    if not was_playing and len(player.queue) > 0:
+        pertama = player.queue.get()
+        await player.play(pertama)
+    gagal = len(data["lagu"]) - len(tracks)
+    tambahan = f" ({gagal} lagu tidak ketemu)" if gagal else ""
+    await interaction.followup.send(
+        f"🎵 Memutar playlist **{nama_asli}** — {len(tracks)} lagu~{tambahan}"
+    )
+
+
+@playlist_group.command(name="lihat", description="Lihat isi playlist")
+@app_commands.describe(nama="Nama playlist")
+async def playlist_lihat(interaction: discord.Interaction, nama: str):
+    nama_asli, data = cari_playlist(interaction.guild_id, nama)
+    if not data:
+        await interaction.response.send_message(
+            f"Playlist **{nama}** tidak ketemu. Lihat daftarnya dengan "
+            "`/playlist daftar` ya~",
+            ephemeral=True,
+        )
+        return
+    garis = "────────────────────"
+    baris = [garis, f"🎵 {nama_asli} — {len(data['lagu'])} lagu", ""]
+    if data["lagu"]:
+        for i, lagu in enumerate(data["lagu"], start=1):
+            dur = format_durasi(lagu.get("durasi") or 0)
+            if lagu.get("artis"):
+                baris.append(f"{i}. {lagu['judul']} — {lagu['artis']} ({dur})")
+            else:
+                baris.append(f"{i}. {lagu['judul']} ({dur})")
+    else:
+        baris.append("Belum ada lagu — tambah dengan /playlist tambah")
+    baris.append(garis)
+    embed = discord.Embed(
+        title="PLAYLIST",
+        description="\n".join(baris),
+        color=discord.Color.from_rgb(255, 200, 0),
+    )
+    embed.set_footer(text="ASHUNA MUSIC • /playlist putar untuk memutar")
+    await interaction.response.send_message(embed=embed)
+
+
+@playlist_group.command(name="daftar", description="Lihat semua playlist di server ini")
+async def playlist_daftar(interaction: discord.Interaction):
+    daftar = playlist_server(interaction.guild_id)
+    garis = "────────────────────"
+    baris = [garis]
+    if daftar:
+        for nama_asli, data in daftar.items():
+            baris.append(f"🎵 {nama_asli} — {len(data['lagu'])} lagu")
+    else:
+        baris.append("Belum ada playlist di server ini.")
+        baris.append("Buat dengan /playlist buat <nama>")
+    baris.append(garis)
+    embed = discord.Embed(
+        title="DAFTAR PLAYLIST",
+        description="\n".join(baris),
+        color=discord.Color.from_rgb(255, 200, 0),
+    )
+    embed.set_footer(text="ASHUNA MUSIC • /playlist buat untuk membuat playlist")
+    await interaction.response.send_message(embed=embed)
+
+
+@playlist_group.command(name="hapus", description="Hapus playlist")
+@app_commands.describe(nama="Nama playlist")
+async def playlist_hapus(interaction: discord.Interaction, nama: str):
+    nama_asli, data = cari_playlist(interaction.guild_id, nama)
+    if not data:
+        await interaction.response.send_message(
+            f"Playlist **{nama}** tidak ketemu.", ephemeral=True
+        )
+        return
+    del playlist_server(interaction.guild_id)[nama_asli]
+    simpan_playlist()
+    await interaction.response.send_message(
+        f"🗑️ Playlist **{nama_asli}** dihapus."
+    )
+
+
+@playlist_group.command(name="hapuslagu", description="Hapus satu lagu dari playlist")
+@app_commands.describe(
+    nama="Nama playlist",
+    nomor="Nomor lagu (lihat /playlist lihat)",
+)
+async def playlist_hapuslagu(
+    interaction: discord.Interaction, nama: str, nomor: int
+):
+    nama_asli, data = cari_playlist(interaction.guild_id, nama)
+    if not data:
+        await interaction.response.send_message(
+            f"Playlist **{nama}** tidak ketemu.", ephemeral=True
+        )
+        return
+    if nomor < 1 or nomor > len(data["lagu"]):
+        await interaction.response.send_message(
+            f"Nomor lagu tidak valid — playlist **{nama_asli}** punya "
+            f"{len(data['lagu'])} lagu.",
+            ephemeral=True,
+        )
+        return
+    lagu = data["lagu"].pop(nomor - 1)
+    simpan_playlist()
+    await interaction.response.send_message(
+        f"🗑️ **{lagu['judul']}** dihapus dari playlist **{nama_asli}**."
+    )
+
+
+bot.tree.add_command(playlist_group)
 
 
 if __name__ == "__main__":
