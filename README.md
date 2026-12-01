@@ -35,6 +35,10 @@ Di telinga hasilnya sama, dan keterangan lagunya tetap dari Spotify.
 | `/queue` | Lihat antrean lagu |
 | `/nowplaying` | Info lagu yang sedang diputar |
 | `/volume <0-100>` | Atur volume (berlaku langsung, juga saat lagu jalan) |
+| `/8d` | Nyalakan/matikan efek audio 8D (suara berputar mengelilingi) |
+| `/slowed` | Nyalakan/matikan efek slowed (tempo lebih lambat) |
+| `/bassboost` | Nyalakan/matikan efek bass boost |
+| `/efek` | Lihat efek audio yang sedang aktif |
 | `/testsuara` | Putar nada beep untuk cek suara |
 | `/leave` | Bot keluar dari voice channel |
 | `/music` | Bantuan |

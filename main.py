@@ -92,6 +92,9 @@ BEEP_URL = "https://actions.google.com/sounds/v1/alarms/beep_short.ogg"
 class GuildState:
     channel_teks: discord.TextChannel | None = None
     volume: int = 100  # 0-100 (wavelink/Lavalink: 100 = 100%)
+    efek_8d: bool = False
+    efek_slowed: bool = False
+    efek_bassboost: bool = False
 
 
 guilds: dict[int, GuildState] = {}
@@ -158,6 +161,41 @@ playlist_data = muat_playlist()
 def get_player(guild: discord.Guild) -> wavelink.Player | None:
     vc = guild.voice_client
     return vc if isinstance(vc, wavelink.Player) else None
+
+
+# ---------- Efek audio (filter Lavalink) ----------
+# 8D = rotation (suara berputar mengelilingi pendengar),
+# slowed = timescale (tempo lebih lambat),
+# bassboost = equalizer (frekuensi rendah dinaikkan).
+# Efek disimpan per server di GuildState dan digabung jadi satu Filters
+# setiap kali diubah, supaya efek yang satu tidak mematikan yang lain.
+# Bassboost: 15 band equalizer Lavalink (0 = frekuensi terendah).
+GAIN_BASSBOOST = [0.4, 0.35, 0.2, 0.1] + [0.0] * 11
+
+
+async def terapkan_efek(player: wavelink.Player, state: GuildState) -> None:
+    """Terapkan semua efek audio yang aktif di server ini ke player."""
+    f = wavelink.Filters()
+    if state.efek_8d:
+        f.rotation.set(rotation_hz=0.2)
+    if state.efek_slowed:
+        f.timescale.set(speed=0.8, pitch=0.9, rate=1.0)
+    if state.efek_bassboost:
+        f.equalizer.set(
+            bands=[{"band": n, "gain": g} for n, g in enumerate(GAIN_BASSBOOST)]
+        )
+    await player.set_filters(f)
+
+
+def teks_efek_aktif(state: GuildState) -> str:
+    aktif = []
+    if state.efek_8d:
+        aktif.append("8D")
+    if state.efek_slowed:
+        aktif.append("Slowed")
+    if state.efek_bassboost:
+        aktif.append("BassBoost")
+    return ", ".join(aktif) if aktif else "tidak ada"
 
 
 def format_durasi(detik: int) -> str:
@@ -709,6 +747,9 @@ async def pastikan_player(interaction: discord.Interaction) -> wavelink.Player |
     player.autoplay = wavelink.AutoPlayMode.partial
     # wavelink: volume 100 = 100% (skala 0-1000 hanya untuk boost di atas 100%).
     await player.set_volume(state.volume)
+    # Terapkan lagi efek audio yang aktif di server ini (filter Lavalink
+    # hilang saat player dibuat ulang / Lavalink restart).
+    await terapkan_efek(player, state)
     state.channel_teks = interaction.channel
     return player
 
@@ -925,6 +966,56 @@ async def volume(interaction: discord.Interaction, level: int):
     await interaction.response.send_message(f"🔊 Volume diatur ke {level}%~")
 
 
+async def toggle_efek(interaction: discord.Interaction, nama: str) -> None:
+    """Nyalakan/matikan satu efek audio. Dipakai /8d, /slowed, /bassboost."""
+    state = get_state(interaction.guild_id)
+    player = get_player(interaction.guild)
+    if not player or not player.connected:
+        await interaction.response.send_message(
+            "Aku tidak sedang di voice channel — putar lagu dulu dengan /play ya~",
+            ephemeral=True,
+        )
+        return
+    if nama == "8d":
+        state.efek_8d = not state.efek_8d
+        label, nyala = "8D", state.efek_8d
+    elif nama == "slowed":
+        state.efek_slowed = not state.efek_slowed
+        label, nyala = "Slowed", state.efek_slowed
+    else:
+        state.efek_bassboost = not state.efek_bassboost
+        label, nyala = "BassBoost", state.efek_bassboost
+    await terapkan_efek(player, state)
+    status = "dinyalakan ✨" if nyala else "dimatikan"
+    await interaction.response.send_message(
+        f"🎧 Efek **{label}** {status}~ (efek aktif sekarang: {teks_efek_aktif(state)})"
+    )
+
+
+@bot.tree.command(name="8d", description="Nyalakan/matikan efek audio 8D (suara berputar)")
+async def efek_8d(interaction: discord.Interaction):
+    await toggle_efek(interaction, "8d")
+
+
+@bot.tree.command(name="slowed", description="Nyalakan/matikan efek slowed (tempo lebih lambat)")
+async def efek_slowed(interaction: discord.Interaction):
+    await toggle_efek(interaction, "slowed")
+
+
+@bot.tree.command(name="bassboost", description="Nyalakan/matikan efek bass boost")
+async def efek_bassboost(interaction: discord.Interaction):
+    await toggle_efek(interaction, "bassboost")
+
+
+@bot.tree.command(name="efek", description="Lihat efek audio yang sedang aktif")
+async def efek_status(interaction: discord.Interaction):
+    state = get_state(interaction.guild_id)
+    await interaction.response.send_message(
+        "🎧 **Efek audio yang aktif:** " + teks_efek_aktif(state) + "\n"
+        "Gunakan /8d, /slowed, atau /bassboost untuk menyalakan/mematikan efek."
+    )
+
+
 @bot.tree.command(name="leave", description="Bot keluar dari voice channel")
 async def leave(interaction: discord.Interaction):
     player = get_player(interaction.guild)
@@ -954,6 +1045,8 @@ async def music_help(interaction: discord.Interaction):
             "📜 `/queue` — Lihat antrean\n"
             "🎵 `/nowplaying` — Info lagu yang sedang diputar\n"
             "🔊 `/volume <0-100>` — Atur volume\n"
+            "🎧 `/8d` • `/slowed` • `/bassboost` — Nyalakan/matikan efek audio\n"
+            "🎧 `/efek` — Lihat efek audio yang sedang aktif\n"
             "🔔 `/testsuara` — Putar nada beep untuk cek suara\n"
             "👋 `/leave` — Keluar dari voice\n"
             "🎶 `/playlist buat <nama>` — Buat playlist dengan nama sendiri\n"
