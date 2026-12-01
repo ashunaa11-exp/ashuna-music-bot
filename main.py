@@ -25,6 +25,7 @@
 #   /help   - bantuan (sama seperti /music)
 #   /musiccard <nama> <lagu> [artis] [untuk] - buat music card JPG (nama +
 #             lagu favorit + foto profil Discord, gaya kartu ID)
+#   /ngomong <teks> - bot ngomong di voice channel (suara wanita, TTS)
 #   /playlist buat|tambah|putar|lihat|daftar|hapus|hapuslagu - playlist
 #             dengan nama sendiri (per server, disimpan di playlists.json)
 #
@@ -45,6 +46,7 @@ import json
 import os
 import re
 import traceback
+import urllib.parse
 from dataclasses import dataclass, field
 
 import aiohttp
@@ -118,6 +120,10 @@ class GuildState:
     lagu_saat_ini: wavelink.Playable | None = None
     # View tombol panel "Sedang Diputar" yang sedang aktif (hanya yang terbaru).
     view_panel: discord.ui.View | None = None
+    # /ngomong: True kalau bot join voice khusus untuk TTS (tidak ada musik).
+    tts_saja: bool = False
+    # True sejak potongan TTS pertama mulai diputar (untuk auto-leave).
+    tts_dimainkan: bool = False
 
 
 guilds: dict[int, GuildState] = {}
@@ -246,6 +252,7 @@ def info_track(track: wavelink.Playable) -> dict:
         "sumber": sumber,
         "requester_id": getattr(ex, "requester_id", 0),
         "is_test": getattr(ex, "is_test", False),
+        "is_tts": getattr(ex, "is_tts", False),
         "durasi": (track.length // 1000) if track.length else 0,
         "is_stream": track.is_stream,
     }
@@ -257,6 +264,7 @@ def label_sumber(sumber: str) -> str:
         "youtube": "YouTube ▶️",
         "soundcloud": "SoundCloud ☁️",
         "http": "🔔 Nada tes",
+        "tts": "🔊 Ngomong",
     }.get(sumber, sumber)
 
 
@@ -347,7 +355,8 @@ def embed_antrean(player) -> discord.Embed:
 
 
 def isi_extras(track: wavelink.Playable, *, requester_id: int, judul=None, artis=None,
-               album=None, thumbnail=None, sumber="search", url=None, is_test=False):
+               album=None, thumbnail=None, sumber="search", url=None, is_test=False,
+               is_tts=False):
     """Simpan info tambahan di track (ikut terkirim ke Lavalink sebagai
     userData, jadi tetap ada saat lagu mulai diputar)."""
     track.extras.requester_id = requester_id
@@ -363,6 +372,7 @@ def isi_extras(track: wavelink.Playable, *, requester_id: int, judul=None, artis
     if url:
         track.extras.url = url
     track.extras.is_test = is_test
+    track.extras.is_tts = is_tts
 
 
 # ---------- Pencarian di Lavalink ----------
@@ -666,9 +676,15 @@ async def on_wavelink_track_start(payload: wavelink.TrackStartEventPayload):
     if not player or not player.guild:
         return
     info = info_track(payload.track)
+    state = get_state(player.guild.id)
+    if info["is_tts"]:
+        # Potongan TTS /ngomong: tidak ada embed, riwayat, atau status voice.
+        state.tts_dimainkan = True
+        return
     if info["is_test"]:
         return
-    state = get_state(player.guild.id)
+    # Lagu beneran mulai — bot tidak lagi "join khusus TTS".
+    state.tts_saja = False
     # Riwayat untuk tombol Previous: simpan lagu sebelumnya (maks. 50).
     # Lagu yang sama yang diputar ulang (mode loop) tidak dicatat dua kali.
     if state.lagu_saat_ini is not None and state.lagu_saat_ini is not payload.track:
@@ -694,7 +710,8 @@ async def on_wavelink_track_end(payload: wavelink.TrackEndEventPayload):
         player = payload.player
         if player and player.guild:
             state = get_state(player.guild.id)
-            if state.channel_teks:
+            # Potongan TTS yang gagal cukup dicatat di log (judulnya URL).
+            if not info_track(payload.track)["is_tts"] and state.channel_teks:
                 try:
                     await state.channel_teks.send(
                         f"⚠️ **{payload.track.title}** gagal dimuat — dilewati ya."
@@ -1321,6 +1338,7 @@ def embed_bantuan() -> discord.Embed:
             "🎶 `/playlist lihat <nama>` • `/playlist daftar` — Lihat isi / semua playlist\n"
             "🎶 `/playlist hapus <nama>` • `/playlist hapuslagu <nama> <nomor>` — Hapus\n"
             "🎵 `/musiccard <nama> <lagu>` — Buat music card JPG (nama + lagu favorit + foto profil Discord)\n"
+            "🔊 `/ngomong <teks>` — Bot ngomong di voice channel (suara wanita)\n"
             "❓ `/help` — Bantuan (sama seperti `/music`)\n\n"
             "Catatan: playlist disimpan di server bot, jadi ikut hilang kalau bot di-redeploy. "
             "Link Spotify dibaca infonya dari API Spotify, audionya "
@@ -1591,6 +1609,175 @@ async def musiccard(
         keterangan + "~",
         file=discord.File(io.BytesIO(jpg), filename=nama_file),
     )
+
+
+# ---------- Ngomong (TTS suara wanita) ----------
+# Suara TTS gratis Google Translate (bahasa Indonesia, suara wanita),
+# diputar lewat Lavalink dari URL HTTP langsung — sama seperti beep
+# /testsuara. Google membatasi ~200 karakter per request, jadi teks
+# panjang dibagi jadi beberapa potong (maks. 180 karakter, dipotong
+# di batas kalimat/kata) lalu diputar berurutan sebagai track TTS
+# (tanpa embed Sedang Diputar / riwayat / status voice). Kalau bot
+# join voice khusus untuk ngomong (tidak ada musik), bot keluar
+# sendiri setelah selesai.
+TTS_MAKS_KARAKTER = 500
+TTS_POTONG = 180
+
+
+def _url_tts(teks: str) -> str:
+    q = urllib.parse.quote_plus(teks)
+    return f"https://translate.google.com/translate_tts?ie=UTF-8&tl=id&client=tw-ob&q={q}"
+
+
+def _bagi_teks_tts(teks: str, maks: int = TTS_POTONG) -> list[str]:
+    """Bagi teks jadi potongan <= maks karakter, di batas kalimat/kata."""
+    kalimat = re.split(r"(?<=[.!?])\s+", teks.strip())
+    potongan: list[str] = []
+    kini = ""
+
+    def _tambah_kata(kata: str):
+        nonlocal kini
+        # Kata yang lebih panjang dari batas dipotong paksa.
+        while len(kata) > maks:
+            potongan.append(kata[:maks])
+            kata = kata[maks:]
+        coba = (kini + " " + kata).strip()
+        if len(coba) <= maks:
+            kini = coba
+        else:
+            if kini:
+                potongan.append(kini)
+            kini = kata
+
+    for k in kalimat:
+        if not k:
+            continue
+        if len(k) > maks:
+            if kini:
+                potongan.append(kini)
+                kini = ""
+            for kata in k.split():
+                _tambah_kata(kata)
+            continue
+        coba = (kini + " " + k).strip()
+        if len(coba) <= maks:
+            kini = coba
+        else:
+            if kini:
+                potongan.append(kini)
+            kini = k
+    if kini:
+        potongan.append(kini)
+    return potongan
+
+
+async def _keluar_setelah_tts(guild: discord.Guild):
+    """Keluar dari voice setelah /ngomong selesai — hanya kalau bot
+    memang join khusus untuk TTS (tidak ada musik yang dimainkan).
+    Menunggu sampai tidak ada suara/antrean selama 3 detik berturut
+    turut, supaya jeda antar potongan tidak dikira selesai."""
+    state = get_state(guild.id)
+    diam = 0
+    for _ in range(180):  # maks. 3 menit menunggu
+        await asyncio.sleep(1)
+        if not state.tts_saja:
+            return
+        player = get_player(guild)
+        if not player or not player.connected:
+            return
+        if (
+            state.tts_dimainkan
+            and not player.playing
+            and not player.paused
+            and len(player.queue) == 0
+        ):
+            diam += 1
+            if diam >= 3:
+                try:
+                    await player.disconnect()
+                except Exception as e:
+                    print(f"[ngomong] gagal disconnect setelah TTS: {e}")
+                state.tts_saja = False
+                state.tts_dimainkan = False
+                return
+        else:
+            diam = 0
+
+
+@bot.tree.command(name="ngomong", description="Bot ngomong di voice channel (suara wanita, dari teks yang kamu ketik)")
+@app_commands.describe(teks="Teks yang dibacakan bot (maks. 500 karakter)")
+async def ngomong(interaction: discord.Interaction, teks: str):
+    teks = " ".join(teks.split())
+    if not teks:
+        await interaction.response.send_message(
+            "Teksnya tidak boleh kosong ya~", ephemeral=True
+        )
+        return
+    if len(teks) > TTS_MAKS_KARAKTER:
+        await interaction.response.send_message(
+            f"Teksnya maksimal {TTS_MAKS_KARAKTER} karakter ya~ (punyamu {len(teks)})",
+            ephemeral=True,
+        )
+        return
+    if not interaction.user.voice or not interaction.user.voice.channel:
+        await interaction.response.send_message(
+            "Masuk dulu ke voice channel ya, baru aku bisa ikut ngomong~ 🎤",
+            ephemeral=True,
+        )
+        return
+    await interaction.response.defer()
+    if not wavelink.Pool.nodes:
+        await interaction.followup.send(
+            "⏳ Lavalink belum terhubung — tunggu beberapa detik lalu coba lagi ya~",
+            ephemeral=True,
+        )
+        return
+    player = await pastikan_player(interaction)
+    if not player:
+        return
+    potongan = _bagi_teks_tts(teks)
+    state = get_state(interaction.guild_id)
+    # Kalau lagi tidak ada musik, bot join khusus untuk ngomong dan
+    # keluar sendiri setelah selesai.
+    tts_saja = not (player.playing or player.paused or len(player.queue) > 0)
+    state.tts_saja = tts_saja
+    state.tts_dimainkan = False
+    tracks = []
+    for pot in potongan:
+        try:
+            daftar = await cari_track(_url_tts(pot))
+        except Exception as e:
+            print(f"[ngomong] gagal muat potongan TTS: {e}")
+            continue
+        if not daftar:
+            continue
+        t = daftar[0]
+        isi_extras(
+            t,
+            requester_id=interaction.user.id,
+            judul=f"🔊 Ngomong: {pot[:60]}",
+            artis="Ashuna (TTS)",
+            sumber="tts",
+            is_tts=True,
+        )
+        tracks.append(t)
+    if not tracks:
+        await interaction.followup.send("⚠️ Gagal membuat suara, coba lagi ya~")
+        return
+    if player.playing or player.paused:
+        # Lagu sedang jalan: ngomong setelah lagu ini selesai.
+        for i, t in enumerate(tracks):
+            player.queue.put_at(i, t)
+        await interaction.followup.send(
+            f"🔊 Oke, aku ngomong setelah lagu ini selesai: \"{teks[:100]}\""
+        )
+    else:
+        await player.play(tracks[0])
+        for i, t in enumerate(tracks[1:]):
+            player.queue.put_at(i, t)
+        await interaction.followup.send(f"🔊 \"{teks[:100]}\"")
+    if tts_saja:
+        asyncio.create_task(_keluar_setelah_tts(interaction.guild))
 
 
 @bot.tree.command(name="testsuara", description="Putar nada tes (beep) untuk cek suara bot")

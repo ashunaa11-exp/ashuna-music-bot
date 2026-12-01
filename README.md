@@ -44,6 +44,7 @@ Di telinga hasilnya sama, dan keterangan lagunya tetap dari Spotify.
 | `/music` | Bantuan |
 | `/help` | Bantuan — daftar semua command yang tersedia (sama seperti `/music`) |
 | `/musiccard <nama> <lagu>` | Buat music card JPG ala kartu ID (nama + lagu favorit + foto profil Discord; opsional: artis, member lain) |
+| `/ngomong <teks>` | Bot ngomong di voice channel dengan suara wanita (TTS, maks. 500 karakter) |
 | `/playlist buat <nama>` | Buat playlist baru dengan nama sendiri (per server) |
 | `/playlist tambah <nama> <judul/link>` | Tambah lagu ke playlist (judul, link YouTube, atau link Spotify) |
 | `/playlist putar <nama>` | Putar semua lagu di playlist |
@@ -62,6 +63,17 @@ besar maroon, judul lagu favorit, pill NUMBER emas dari ID Discord, dan QR
 profil Discord). Fotonya diambil dari foto profil Discord yang menjalankan
 command (atau member yang disebut di `untuk`). Kartu di-render dengan Pillow
 di server bot; font DejaVu di-install lewat `Dockerfile`.
+
+## Ngomong (`/ngomong`)
+
+`/ngomong <teks>` membuat bot berbicara di voice channel dengan suara wanita
+(TTS Google Translate, bahasa Indonesia, maks. 500 karakter). Teks dibagi
+jadi potongan ≤180 karakter dan diputar berurutan lewat Lavalink (sama
+seperti beep `/testsuara`). Kalau tidak ada musik yang diputar, bot join
+voice, ngomong, lalu keluar sendiri setelah selesai; kalau ada lagu yang
+sedang jalan, bot ngomong setelah lagu itu selesai. Potongan TTS tidak
+memunculkan kartu "Sedang Diputar", tidak masuk riwayat Previous, dan tidak
+mengubah status voice channel.
 
 `/play` menerima:
 - Link **track Spotify** — 1 lagu
