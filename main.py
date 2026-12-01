@@ -16,8 +16,9 @@
 #   /nowplaying - info lagu yang sedang diputar
 #   /volume <0-100> - atur volume (berlaku langsung, juga saat lagu jalan)
 #   /8d /slowed /bassboost - efek audio (toggle)   /efek - lihat efek aktif
-#   Panel "Sedang Diputar" punya tombol interaktif: Previous, Pause, Resume,
-#   Next, Loop, Shuffle (2 baris: 4 tombol kontrol + 2 tombol mode)
+#   Panel "Sedang Diputar" punya tombol interaktif (3 atas + 3 bawah):
+#   Previous, Pause, Resume / Next, Loop, Shuffle — simbol teks, biru saat
+#   idle, hijau saat aktif (kecuali Previous/Next yang selalu biru)
 #   /testsuara - putar nada beep untuk cek suara
 #   /leave  - bot keluar dari voice channel
 #   /music  - bantuan
@@ -789,13 +790,16 @@ async def on_app_command_error(interaction: discord.Interaction, error: Exceptio
 
 
 # ---------- Panel musik interaktif (tombol di bawah "Sedang Diputar") ----------
-# Baris 1 (4 tombol, kontrol putar): Previous, Pause, Resume, Next.
-# Baris 2 (2 tombol, mode): Loop, Shuffle.
+# Baris 1 (3 tombol): Previous, Pause, Resume.
+# Baris 2 (3 tombol): Next, Loop, Shuffle.
+# Simbol tombol berupa karakter teks (◀◀ ❚❚ ▶ ▶▶ ↻ ⇄), bukan emoji, dan
+# tertulis di label tombol. Warna: biru (primary) saat idle, hijau (success)
+# saat aktif/diklik — kecuali Previous dan Next yang selalu biru.
 # timeout=None supaya tombol tetap bisa dipakai selama bot jalan; hanya panel
 # terbaru yang aktif — view lama dihentikan setiap lagu baru mulai
 # (disimpan di GuildState.view_panel). Ukuran tombol diatur Discord sendiri:
-# tombol dalam satu baris berbagi lebar secara merata, jadi 4 tombol di baris
-# 1 dan 2 tombol di baris 2 tampil proporsional (tidak terlalu besar/kecil).
+# tombol dalam satu baris berbagi lebar secara merata, jadi 3 + 3 tampil
+# proporsional (tidak terlalu besar/kecil).
 MODE_LOOP_BERIKUTNYA = {
     wavelink.QueueMode.normal: wavelink.QueueMode.loop,
     wavelink.QueueMode.loop: wavelink.QueueMode.loop_all,
@@ -820,8 +824,19 @@ class PanelMusikView(discord.ui.View):
             return None
         return player
 
+    async def _balas(self, interaction: discord.Interaction, pesan: str) -> None:
+        """Balas klik tombol: perbarui warna tombol di panel (edit pesan),
+        lalu kirim konfirmasi ephemeral. Kalau panel sudah tidak bisa
+        diedit, balas biasa saja."""
+        try:
+            await interaction.response.edit_message(view=self)
+        except Exception:
+            await interaction.response.send_message(pesan, ephemeral=True)
+            return
+        await interaction.followup.send(pesan, ephemeral=True)
+
     @discord.ui.button(
-        label="Previous", emoji="⏮️", style=discord.ButtonStyle.secondary, row=0
+        label="◀◀ Previous", style=discord.ButtonStyle.primary, row=0
     )
     async def tombol_previous(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -850,11 +865,11 @@ class PanelMusikView(discord.ui.View):
         await player.play(sebelumnya)
         info = info_track(sebelumnya)
         await interaction.response.send_message(
-            f"⏮️ Kembali ke **{info['judul']}** — {info['artis']}~", ephemeral=True
+            f"◀◀ Kembali ke **{info['judul']}** — {info['artis']}~", ephemeral=True
         )
 
     @discord.ui.button(
-        label="Pause", emoji="⏸️", style=discord.ButtonStyle.secondary, row=0
+        label="❚❚ Pause", style=discord.ButtonStyle.primary, row=0
     )
     async def tombol_pause(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -871,14 +886,17 @@ class PanelMusikView(discord.ui.View):
             )
         elif player.playing:
             await player.pause(True)
-            await interaction.response.send_message("⏸️ Dijeda~", ephemeral=True)
+            # Pause hijau (aktif), Resume kembali biru.
+            button.style = discord.ButtonStyle.success
+            self.tombol_resume.style = discord.ButtonStyle.primary
+            await self._balas(interaction, "❚❚ Dijeda~")
         else:
             await interaction.response.send_message(
                 "Tidak ada lagu yang sedang diputar~", ephemeral=True
             )
 
     @discord.ui.button(
-        label="Resume", emoji="▶️", style=discord.ButtonStyle.secondary, row=0
+        label="▶ Resume", style=discord.ButtonStyle.primary, row=0
     )
     async def tombol_resume(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -891,7 +909,10 @@ class PanelMusikView(discord.ui.View):
             return
         if player.paused:
             await player.pause(False)
-            await interaction.response.send_message("▶️ Dilanjutkan~", ephemeral=True)
+            # Resume hijau (aktif), Pause kembali biru.
+            button.style = discord.ButtonStyle.success
+            self.tombol_pause.style = discord.ButtonStyle.primary
+            await self._balas(interaction, "▶ Dilanjutkan~")
         elif player.playing:
             await interaction.response.send_message(
                 "Lagu sedang berjalan~", ephemeral=True
@@ -902,7 +923,7 @@ class PanelMusikView(discord.ui.View):
             )
 
     @discord.ui.button(
-        label="Next", emoji="⏭️", style=discord.ButtonStyle.secondary, row=0
+        label="▶▶ Next", style=discord.ButtonStyle.primary, row=1
     )
     async def tombol_next(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -916,7 +937,7 @@ class PanelMusikView(discord.ui.View):
         if player.playing or player.paused:
             await player.skip()
             await interaction.response.send_message(
-                "⏭️ Lagu dilewati~", ephemeral=True
+                "▶▶ Lagu dilewati~", ephemeral=True
             )
         else:
             await interaction.response.send_message(
@@ -924,7 +945,7 @@ class PanelMusikView(discord.ui.View):
             )
 
     @discord.ui.button(
-        label="Loop", emoji="🔁", style=discord.ButtonStyle.secondary, row=1
+        label="↻ Loop", style=discord.ButtonStyle.primary, row=1
     )
     async def tombol_loop(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -937,22 +958,16 @@ class PanelMusikView(discord.ui.View):
             return
         player.queue.mode = MODE_LOOP_BERIKUTNYA[player.queue.mode]
         mode = player.queue.mode
-        # Tandai tombol hijau saat loop aktif.
+        # Tandai tombol hijau saat loop aktif, biru saat mati.
         button.style = (
             discord.ButtonStyle.success
             if mode != wavelink.QueueMode.normal
-            else discord.ButtonStyle.secondary
+            else discord.ButtonStyle.primary
         )
-        try:
-            await interaction.response.edit_message(view=self)
-        except Exception:
-            pass
-        await interaction.followup.send(
-            f"🔁 Loop: **{TEKS_MODE_LOOP[mode]}**", ephemeral=True
-        )
+        await self._balas(interaction, f"↻ Loop: **{TEKS_MODE_LOOP[mode]}**")
 
     @discord.ui.button(
-        label="Shuffle", emoji="🔀", style=discord.ButtonStyle.secondary, row=1
+        label="⇄ Shuffle", style=discord.ButtonStyle.primary, row=1
     )
     async def tombol_shuffle(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -969,8 +984,10 @@ class PanelMusikView(discord.ui.View):
             )
             return
         player.queue.shuffle()
-        await interaction.response.send_message(
-            f"🔀 Antrean diacak~ ({len(player.queue)} lagu)", ephemeral=True
+        # Shuffle hijau setelah diklik (tanda antrean sudah diacak di panel ini).
+        button.style = discord.ButtonStyle.success
+        await self._balas(
+            interaction, f"⇄ Antrean diacak~ ({len(player.queue)} lagu)"
         )
 
 
@@ -980,9 +997,15 @@ def buat_panel_musik(guild_id: int, player) -> PanelMusikView:
     if state.view_panel is not None:
         state.view_panel.stop()
     view = PanelMusikView()
-    # Kalau loop sedang aktif, tandai tombol Loop hijau sejak awal.
-    if player and player.queue.mode != wavelink.QueueMode.normal:
-        view.tombol_loop.style = discord.ButtonStyle.success
+    if player:
+        # Warna awal mengikuti keadaan saat ini: biru saat idle, hijau saat
+        # aktif. Previous/Next selalu biru; Shuffle biru di panel baru.
+        if player.paused:
+            view.tombol_pause.style = discord.ButtonStyle.success
+        elif player.playing:
+            view.tombol_resume.style = discord.ButtonStyle.success
+        if player.queue.mode != wavelink.QueueMode.normal:
+            view.tombol_loop.style = discord.ButtonStyle.success
     state.view_panel = view
     return view
 
@@ -1274,7 +1297,7 @@ async def music_help(interaction: discord.Interaction):
             "🔊 `/volume <0-100>` — Atur volume\n"
             "🎧 `/8d` • `/slowed` • `/bassboost` — Nyalakan/matikan efek audio\n"
             "🎧 `/efek` — Lihat efek audio yang sedang aktif\n"
-            "🎛️ Panel *Sedang Diputar* punya tombol: ⏮️ Previous, ⏸️ Pause, ▶️ Resume, ⏭️ Next, 🔁 Loop, 🔀 Shuffle\n"
+            "🎛️ Panel *Sedang Diputar* punya tombol (3 atas + 3 bawah): ◀◀ Previous, ❚❚ Pause, ▶ Resume, ▶▶ Next, ↻ Loop, ⇄ Shuffle — biru saat idle, hijau saat aktif\n"
             "🔔 `/testsuara` — Putar nada beep untuk cek suara\n"
             "👋 `/leave` — Keluar dari voice\n"
             "🎶 `/playlist buat <nama>` — Buat playlist dengan nama sendiri\n"

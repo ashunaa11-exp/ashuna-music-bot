@@ -64,9 +64,11 @@ meminta, jumlah antrean, dan volume. Lagu yang ditambahkan saat ada lagu
 berjalan akan dibalas dengan embed **"➕ Ditambahkan ke Antrean"** berisi
 posisinya di antrean.
 
-Di bawah panel **"Sedang Diputar"** ada tombol interaktif (2 baris, proporsional):
-baris 1 — ⏮️ Previous, ⏸️ Pause, ▶️ Resume, ⏭️ Next; baris 2 — 🔁 Loop,
-🔀 Shuffle. Previous memakai riwayat lagu yang sudah diputar (maks. 50 lagu)
+Di bawah panel **"Sedang Diputar"** ada tombol interaktif (3 atas + 3 bawah,
+proporsional): baris 1 — ◀◀ Previous, ❚❚ Pause, ▶ Resume; baris 2 —
+▶▶ Next, ↻ Loop, ⇄ Shuffle. Simbol tombol berupa karakter teks (bukan emoji).
+Warnanya biru saat idle dan hijau saat aktif/diklik — kecuali Previous dan Next
+yang selalu biru. Previous memakai riwayat lagu yang sudah diputar (maks. 50 lagu)
 dan menyimpan lagu saat ini di depan antrean supaya Next bisa kembali ke lagu
 itu. Loop berputar Mati → Lagu ini → Antrean (tombol jadi hijau saat aktif).
 Hanya panel terbaru yang tombolnya aktif; panel lama nonaktif saat lagu baru
