@@ -31,6 +31,11 @@ plugins:
     # ditautkan, lalu restart Lavalink.
     oauth:
       enabled: true
+      # Refresh token akun YouTube (burner) yang sudah ditautkan via
+      # google.com/device. Disimpan sebagai env YOUTUBE_REFRESH_TOKEN di
+      # Railway (bukan di file ini — repo ini publik). Kalau env kosong,
+      # Lavalink mencetak kode aktivasi baru di log saat start.
+      refreshToken: ${YOUTUBE_REFRESH_TOKEN:}
 
 lavalink:
   plugins:
