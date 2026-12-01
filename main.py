@@ -82,6 +82,14 @@ YDL_OPTS = {
     # (Railway) dengan bot-check — lebih baik cepat gagal + fallback.
     "socket_timeout": 15,
     "retries": 2,
+    # YouTube memblokir IP datacenter dengan "Sign in to confirm you're not
+    # a bot" kalau memakai player web. Player Android/iOS biasanya lolos
+    # tanpa cookies — coba itu dulu, web sebagai cadangan terakhir.
+    "extractor_args": {
+        "youtube": {
+            "player_client": ["android", "ios", "web"],
+        },
+    },
 }
 
 
