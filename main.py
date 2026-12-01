@@ -15,6 +15,9 @@
 #   /queue  - lihat antrean lagu
 #   /nowplaying - info lagu yang sedang diputar
 #   /volume <0-100> - atur volume (berlaku langsung, juga saat lagu jalan)
+#   /8d /slowed /bassboost - efek audio (toggle)   /efek - lihat efek aktif
+#   Panel "Sedang Diputar" punya tombol interaktif: Previous, Pause, Resume,
+#   Next, Loop, Shuffle (2 baris: 4 tombol kontrol + 2 tombol mode)
 #   /testsuara - putar nada beep untuk cek suara
 #   /leave  - bot keluar dari voice channel
 #   /music  - bantuan
@@ -37,7 +40,7 @@ import json
 import os
 import re
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import aiohttp
 import discord
@@ -95,6 +98,11 @@ class GuildState:
     efek_8d: bool = False
     efek_slowed: bool = False
     efek_bassboost: bool = False
+    # Riwayat lagu untuk tombol Previous (lagu yang sudah diputar, terlama dulu).
+    riwayat: list = field(default_factory=list)
+    lagu_saat_ini: wavelink.Playable | None = None
+    # View tombol panel "Sedang Diputar" yang sedang aktif (hanya yang terbaru).
+    view_panel: discord.ui.View | None = None
 
 
 guilds: dict[int, GuildState] = {}
@@ -646,10 +654,17 @@ async def on_wavelink_track_start(payload: wavelink.TrackStartEventPayload):
     if info["is_test"]:
         return
     state = get_state(player.guild.id)
+    # Riwayat untuk tombol Previous: simpan lagu sebelumnya (maks. 50).
+    # Lagu yang sama yang diputar ulang (mode loop) tidak dicatat dua kali.
+    if state.lagu_saat_ini is not None and state.lagu_saat_ini is not payload.track:
+        state.riwayat.append(state.lagu_saat_ini)
+        state.riwayat = state.riwayat[-50:]
+    state.lagu_saat_ini = payload.track
     if state.channel_teks:
         try:
             await state.channel_teks.send(
-                embed=embed_sekarang(payload.track, player, player.guild.id)
+                embed=embed_sekarang(payload.track, player, player.guild.id),
+                view=buat_panel_musik(player.guild.id, player),
             )
         except Exception as e:
             print(f"[nowplaying] gagal kirim embed: {e}")
@@ -771,6 +786,215 @@ async def on_app_command_error(interaction: discord.Interaction, error: Exceptio
             await interaction.response.send_message(pesan, ephemeral=True)
     except Exception:
         pass
+
+
+# ---------- Panel musik interaktif (tombol di bawah "Sedang Diputar") ----------
+# Baris 1 (4 tombol, kontrol putar): Previous, Pause, Resume, Next.
+# Baris 2 (2 tombol, mode): Loop, Shuffle.
+# timeout=None supaya tombol tetap bisa dipakai selama bot jalan; hanya panel
+# terbaru yang aktif — view lama dihentikan setiap lagu baru mulai
+# (disimpan di GuildState.view_panel). Ukuran tombol diatur Discord sendiri:
+# tombol dalam satu baris berbagi lebar secara merata, jadi 4 tombol di baris
+# 1 dan 2 tombol di baris 2 tampil proporsional (tidak terlalu besar/kecil).
+MODE_LOOP_BERIKUTNYA = {
+    wavelink.QueueMode.normal: wavelink.QueueMode.loop,
+    wavelink.QueueMode.loop: wavelink.QueueMode.loop_all,
+    wavelink.QueueMode.loop_all: wavelink.QueueMode.normal,
+}
+TEKS_MODE_LOOP = {
+    wavelink.QueueMode.normal: "Mati",
+    wavelink.QueueMode.loop: "Lagu ini",
+    wavelink.QueueMode.loop_all: "Antrean",
+}
+
+
+class PanelMusikView(discord.ui.View):
+    """Tombol interaktif di bawah panel 'Sedang Diputar'."""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    def _player(self, interaction: discord.Interaction):
+        player = get_player(interaction.guild)
+        if not player or not player.connected:
+            return None
+        return player
+
+    @discord.ui.button(
+        label="Previous", emoji="⏮️", style=discord.ButtonStyle.secondary, row=0
+    )
+    async def tombol_previous(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        state = get_state(interaction.guild_id)
+        player = self._player(interaction)
+        if not player:
+            await interaction.response.send_message(
+                "Aku tidak sedang di voice channel~", ephemeral=True
+            )
+            return
+        if not state.riwayat:
+            await interaction.response.send_message(
+                "Tidak ada lagu sebelumnya~", ephemeral=True
+            )
+            return
+        sekarang = player.current or state.lagu_saat_ini
+        sebelumnya = state.riwayat.pop()
+        # Simpan lagu yang sedang diputar di depan antrean supaya tombol Next
+        # bisa kembali ke lagu ini; jangan duplikasi kalau sudah ada di antrean.
+        if sekarang is not None and not any(t is sekarang for t in player.queue):
+            try:
+                player.queue.put_at(0, sekarang)
+            except Exception:
+                pass
+        await player.play(sebelumnya)
+        info = info_track(sebelumnya)
+        await interaction.response.send_message(
+            f"⏮️ Kembali ke **{info['judul']}** — {info['artis']}~", ephemeral=True
+        )
+
+    @discord.ui.button(
+        label="Pause", emoji="⏸️", style=discord.ButtonStyle.secondary, row=0
+    )
+    async def tombol_pause(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        player = self._player(interaction)
+        if not player:
+            await interaction.response.send_message(
+                "Aku tidak sedang di voice channel~", ephemeral=True
+            )
+            return
+        if player.paused:
+            await interaction.response.send_message(
+                "Lagu sudah dijeda~", ephemeral=True
+            )
+        elif player.playing:
+            await player.pause(True)
+            await interaction.response.send_message("⏸️ Dijeda~", ephemeral=True)
+        else:
+            await interaction.response.send_message(
+                "Tidak ada lagu yang sedang diputar~", ephemeral=True
+            )
+
+    @discord.ui.button(
+        label="Resume", emoji="▶️", style=discord.ButtonStyle.secondary, row=0
+    )
+    async def tombol_resume(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        player = self._player(interaction)
+        if not player:
+            await interaction.response.send_message(
+                "Aku tidak sedang di voice channel~", ephemeral=True
+            )
+            return
+        if player.paused:
+            await player.pause(False)
+            await interaction.response.send_message("▶️ Dilanjutkan~", ephemeral=True)
+        elif player.playing:
+            await interaction.response.send_message(
+                "Lagu sedang berjalan~", ephemeral=True
+            )
+        else:
+            await interaction.response.send_message(
+                "Tidak ada lagu yang sedang diputar~", ephemeral=True
+            )
+
+    @discord.ui.button(
+        label="Next", emoji="⏭️", style=discord.ButtonStyle.secondary, row=0
+    )
+    async def tombol_next(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        player = self._player(interaction)
+        if not player:
+            await interaction.response.send_message(
+                "Aku tidak sedang di voice channel~", ephemeral=True
+            )
+            return
+        if player.playing or player.paused:
+            await player.skip()
+            await interaction.response.send_message(
+                "⏭️ Lagu dilewati~", ephemeral=True
+            )
+        else:
+            await interaction.response.send_message(
+                "Tidak ada lagu yang sedang diputar~", ephemeral=True
+            )
+
+    @discord.ui.button(
+        label="Loop", emoji="🔁", style=discord.ButtonStyle.secondary, row=1
+    )
+    async def tombol_loop(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        player = self._player(interaction)
+        if not player:
+            await interaction.response.send_message(
+                "Aku tidak sedang di voice channel~", ephemeral=True
+            )
+            return
+        player.queue.mode = MODE_LOOP_BERIKUTNYA[player.queue.mode]
+        mode = player.queue.mode
+        # Tandai tombol hijau saat loop aktif.
+        button.style = (
+            discord.ButtonStyle.success
+            if mode != wavelink.QueueMode.normal
+            else discord.ButtonStyle.secondary
+        )
+        try:
+            await interaction.response.edit_message(view=self)
+        except Exception:
+            pass
+        await interaction.followup.send(
+            f"🔁 Loop: **{TEKS_MODE_LOOP[mode]}**", ephemeral=True
+        )
+
+    @discord.ui.button(
+        label="Shuffle", emoji="🔀", style=discord.ButtonStyle.secondary, row=1
+    )
+    async def tombol_shuffle(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        player = self._player(interaction)
+        if not player:
+            await interaction.response.send_message(
+                "Aku tidak sedang di voice channel~", ephemeral=True
+            )
+            return
+        if len(player.queue) == 0:
+            await interaction.response.send_message(
+                "Antrean kosong, tidak ada yang diacak~", ephemeral=True
+            )
+            return
+        player.queue.shuffle()
+        await interaction.response.send_message(
+            f"🔀 Antrean diacak~ ({len(player.queue)} lagu)", ephemeral=True
+        )
+
+
+def buat_panel_musik(guild_id: int, player) -> PanelMusikView:
+    """Buat panel tombol terbaru untuk server ini; hentikan panel lama."""
+    state = get_state(guild_id)
+    if state.view_panel is not None:
+        state.view_panel.stop()
+    view = PanelMusikView()
+    # Kalau loop sedang aktif, tandai tombol Loop hijau sejak awal.
+    if player and player.queue.mode != wavelink.QueueMode.normal:
+        view.tombol_loop.style = discord.ButtonStyle.success
+    state.view_panel = view
+    return view
+
+
+def reset_panel_musik(guild_id: int) -> None:
+    """Bersihkan riwayat + panel saat musik berhenti total (/stop, /leave)."""
+    state = get_state(guild_id)
+    state.riwayat.clear()
+    state.lagu_saat_ini = None
+    if state.view_panel is not None:
+        state.view_panel.stop()
+        state.view_panel = None
 
 
 @bot.tree.command(name="play", description="Putar lagu dari link Spotify / YouTube / judul lagu")
@@ -913,6 +1137,7 @@ async def stop(interaction: discord.Interaction):
         if player.playing or player.paused:
             await player.skip()
         await atur_status_voice(player, None)
+    reset_panel_musik(interaction.guild_id)
     await interaction.response.send_message("⏹️ Musik berhenti & antrean dibersihkan~")
 
 
@@ -947,7 +1172,8 @@ async def nowplaying(interaction: discord.Interaction):
     player = get_player(interaction.guild)
     if player and player.current and (player.playing or player.paused):
         await interaction.response.send_message(
-            embed=embed_sekarang(player.current, player, interaction.guild_id)
+            embed=embed_sekarang(player.current, player, interaction.guild_id),
+            view=buat_panel_musik(interaction.guild_id, player),
         )
     else:
         await interaction.response.send_message("Tidak ada lagu yang sedang diputar~", ephemeral=True)
@@ -1023,6 +1249,7 @@ async def leave(interaction: discord.Interaction):
         player.queue.clear()
         await atur_status_voice(player, None)
         await player.disconnect()
+        reset_panel_musik(interaction.guild_id)
         await interaction.response.send_message("👋 Ashuna keluar dari voice channel~")
     else:
         await interaction.response.send_message("Aku tidak sedang di voice channel~", ephemeral=True)
@@ -1047,6 +1274,7 @@ async def music_help(interaction: discord.Interaction):
             "🔊 `/volume <0-100>` — Atur volume\n"
             "🎧 `/8d` • `/slowed` • `/bassboost` — Nyalakan/matikan efek audio\n"
             "🎧 `/efek` — Lihat efek audio yang sedang aktif\n"
+            "🎛️ Panel *Sedang Diputar* punya tombol: ⏮️ Previous, ⏸️ Pause, ▶️ Resume, ⏭️ Next, 🔁 Loop, 🔀 Shuffle\n"
             "🔔 `/testsuara` — Putar nada beep untuk cek suara\n"
             "👋 `/leave` — Keluar dari voice\n"
             "🎶 `/playlist buat <nama>` — Buat playlist dengan nama sendiri\n"

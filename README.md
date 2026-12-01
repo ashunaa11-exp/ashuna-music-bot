@@ -64,6 +64,14 @@ meminta, jumlah antrean, dan volume. Lagu yang ditambahkan saat ada lagu
 berjalan akan dibalas dengan embed **"➕ Ditambahkan ke Antrean"** berisi
 posisinya di antrean.
 
+Di bawah panel **"Sedang Diputar"** ada tombol interaktif (2 baris, proporsional):
+baris 1 — ⏮️ Previous, ⏸️ Pause, ▶️ Resume, ⏭️ Next; baris 2 — 🔁 Loop,
+🔀 Shuffle. Previous memakai riwayat lagu yang sudah diputar (maks. 50 lagu)
+dan menyimpan lagu saat ini di depan antrean supaya Next bisa kembali ke lagu
+itu. Loop berputar Mati → Lagu ini → Antrean (tombol jadi hijau saat aktif).
+Hanya panel terbaru yang tombolnya aktif; panel lama nonaktif saat lagu baru
+mulai. Riwayat direset saat `/stop` atau `/leave`.
+
 ## Setup
 
 1. **Discord bot** (seperti biasa):
