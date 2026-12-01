@@ -398,38 +398,57 @@ async def pastikan_player(interaction: discord.Interaction) -> wavelink.Player |
     state = get_state(interaction.guild_id)
     channel = interaction.user.voice.channel
     player = get_player(interaction.guild)
-    if player and player.connected:
-        if player.channel.id != channel.id:
-            await player.move_to(channel)
-    else:
-        if not wavelink.Pool.nodes:
-            await interaction.followup.send(
-                "⏳ Lavalink belum terhubung — tunggu beberapa detik lalu coba lagi ya~",
-                ephemeral=True,
-            )
-            return None
+    saluran_player = getattr(player, "channel", None)
+    if player and player.connected and saluran_player and saluran_player.id == channel.id:
+        state.channel_teks = interaction.channel
+        return player
+    # Player ada tapi tidak terhubung / di channel lain / state-nya basi
+    # (mis. setelah Lavalink restart, sesi voice bisa nyangkut dan connect
+    # ulang langsung timeout): putuskan dulu supaya state voice bersih.
+    if player:
+        try:
+            await player.disconnect()
+        except Exception as e:
+            print(f"[voice] gagal disconnect player lama: {e}")
+    if not any(
+        n.status is wavelink.NodeStatus.CONNECTED
+        for n in wavelink.Pool.nodes.values()
+    ):
+        await interaction.followup.send(
+            "⏳ Lavalink belum terhubung — tunggu beberapa detik lalu coba lagi ya~",
+            ephemeral=True,
+        )
+        return None
+    player = None
+    for percobaan in (1, 2):
         try:
             player = await asyncio.wait_for(
-                channel.connect(cls=wavelink.Player), timeout=15
+                channel.connect(cls=wavelink.Player), timeout=30
             )
-        except asyncio.TimeoutError:
-            await interaction.followup.send(
-                "Tidak bisa masuk voice channel (timeout) — coba lagi ya~",
-                ephemeral=True,
-            )
-            return None
+            break
         except Exception as e:
-            # Kegagalan connect (mis. tidak ada izin Connect) harus
-            # dilaporkan, bukan dibiarkan gantung.
-            print(f"[voice] gagal connect: {e}")
+            # Kegagalan connect (mis. timeout handshake voice / tidak ada
+            # izin Connect) harus dilaporkan ke log, lalu coba sekali lagi
+            # setelah membersihkan state voice yang basi.
+            print(f"[voice] gagal connect (percobaan {percobaan}): {type(e).__name__}: {e}")
             traceback.print_exc()
-            await interaction.followup.send(
-                f"Tidak bisa masuk voice channel: {e}", ephemeral=True
-            )
-            return None
-        # Antrean jalan otomatis ke lagu berikut (tanpa rekomendasi).
-        player.autoplay = wavelink.AutoPlayMode.partial
-        await player.set_volume(state.volume * 10)
+            player = None
+            lama = get_player(interaction.guild)
+            if lama:
+                try:
+                    await lama.disconnect()
+                except Exception:
+                    pass
+            await asyncio.sleep(1)
+    if not player:
+        await interaction.followup.send(
+            "Tidak bisa masuk voice channel — coba /leave dulu lalu /play lagi ya~",
+            ephemeral=True,
+        )
+        return None
+    # Antrean jalan otomatis ke lagu berikut (tanpa rekomendasi).
+    player.autoplay = wavelink.AutoPlayMode.partial
+    await player.set_volume(state.volume * 10)
     state.channel_teks = interaction.channel
     return player
 
