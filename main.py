@@ -1,0 +1,535 @@
+# Ashuna Music Bot — streaming musik di Discord dari link Spotify / YouTube / pencarian
+#
+# Cara kerja Spotify:
+#   Spotify tidak mengizinkan bot memutar audio langsung dari server mereka,
+#   jadi bot memakai API Spotify (gratis) untuk membaca info lagu dari link
+#   (judul, artis, album, cover), lalu memutar audio yang cocok dari YouTube.
+#   Hasilnya sama saja di telinga — dan keterangan lagunya tetap dari Spotify.
+#
+# Command:
+#   /play <link spotify / link youtube / judul lagu> - putar / tambah ke antrean
+#   /skip   - lewati lagu yang sedang diputar
+#   /stop   - berhenti & bersihkan antrean
+#   /pause  - jeda    /resume - lanjutkan
+#   /queue  - lihat antrean lagu
+#   /nowplaying - info lagu yang sedang diputar
+#   /volume <0-100> - atur volume
+#   /leave  - bot keluar dari voice channel
+#   /music  - bantuan
+#
+# Env (.env):
+#   DISCORD_TOKEN=...            (wajib)
+#   SPOTIFY_CLIENT_ID=...        (opsional, tapi wajib kalau mau pakai link Spotify)
+#   SPOTIFY_CLIENT_SECRET=...    (opsional, idem)
+#
+# Spotify API gratis: https://developer.spotify.com/dashboard -> Create app ->
+# salin Client ID & Client Secret. Tidak perlu Premium, tidak perlu bayar.
+# Butuh FFmpeg terpasang di mesin yang menjalankan bot.
+
+import asyncio
+import os
+import re
+from dataclasses import dataclass, field
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+from dotenv import load_dotenv
+
+load_dotenv()
+
+DISCORD_TOKEN = os.getenv("DISCORD_TOKEN", "")
+SPOTIFY_CLIENT_ID = os.getenv("SPOTIFY_CLIENT_ID", "")
+SPOTIFY_CLIENT_SECRET = os.getenv("SPOTIFY_CLIENT_SECRET", "")
+
+# ---------- Spotify (opsional, untuk membaca info dari link) ----------
+sp = None
+SPOTIFY_OK = False
+if SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET:
+    try:
+        import spotipy
+        from spotipy.oauth2 import SpotifyClientCredentials
+
+        sp = spotipy.Spotify(
+            auth_manager=SpotifyClientCredentials(
+                client_id=SPOTIFY_CLIENT_ID,
+                client_secret=SPOTIFY_CLIENT_SECRET,
+            )
+        )
+        SPOTIFY_OK = True
+    except Exception as e:
+        print(f"[spotify] tidak bisa init: {e}")
+
+SPOTIFY_RE = re.compile(
+    r"open\.spotify\.com/(track|playlist|album)/([A-Za-z0-9]+)"
+)
+YOUTUBE_RE = re.compile(r"(youtube\.com|youtu\.be)/")
+
+# ---------- yt-dlp (audio dari YouTube) ----------
+import yt_dlp
+
+YDL_OPTS = {
+    "format": "bestaudio/best",
+    "quiet": True,
+    "noplaylist": True,
+    "default_search": "ytsearch",
+    "no_warnings": True,
+    "extract_flat": False,
+}
+
+
+def _yt_extract(query: str) -> dict | None:
+    """Jalankan di thread terpisah (blocking). Kembalikan info video YouTube."""
+    with yt_dlp.YoutubeDL(YDL_OPTS) as ydl:
+        try:
+            info = ydl.extract_info(query, download=False)
+        except Exception as e:
+            print(f"[yt-dlp] gagal: {e}")
+            return None
+    if not info:
+        return None
+    if "entries" in info:  # hasil search
+        entries = [e for e in info["entries"] if e]
+        if not entries:
+            return None
+        info = entries[0]
+    return info
+
+
+async def cari_youtube(query: str) -> dict | None:
+    return await asyncio.to_thread(_yt_extract, query)
+
+
+# ---------- Model lagu & antrean ----------
+@dataclass
+class Lagu:
+    judul: str
+    artis: str = "-"
+    album: str = ""
+    durasi: int = 0  # detik
+    url: str = ""  # link web (spotify / youtube)
+    thumbnail: str = ""
+    query: str = ""  # yang dicari di YouTube saat lagu mulai diputar
+    requester_id: int = 0
+    sumber: str = "youtube"  # spotify | youtube | search
+
+
+@dataclass
+class MusikGuild:
+    voice: discord.VoiceClient | None = None
+    antrean: list = field(default_factory=list)
+    sedang: Lagu | None = None
+    channel_teks: discord.TextChannel | None = None
+    volume: float = 0.5
+    sedang_memutar: bool = False
+
+
+musik: dict[int, MusikGuild] = {}
+
+
+def get_musik(guild_id: int) -> MusikGuild:
+    if guild_id not in musik:
+        musik[guild_id] = MusikGuild()
+    return musik[guild_id]
+
+
+def format_durasi(detik: int) -> str:
+    if not detik:
+        return "?:??"
+    jam, sisa = divmod(int(detik), 3600)
+    menit, dtk = divmod(sisa, 60)
+    if jam:
+        return f"{jam}:{menit:02d}:{dtk:02d}"
+    return f"{menit}:{dtk:02d}"
+
+
+def embed_sekarang(lagu: Lagu, guild_id: int) -> discord.Embed:
+    g = get_musik(guild_id)
+    embed = discord.Embed(
+        title="🎵 Sedang Diputar",
+        description=f"**[{lagu.judul}]({lagu.url})**" if lagu.url else f"**{lagu.judul}**",
+        color=discord.Color.green(),
+    )
+    embed.add_field(name="🎤 Artis", value=lagu.artis, inline=True)
+    if lagu.album:
+        embed.add_field(name="💿 Album", value=lagu.album, inline=True)
+    embed.add_field(name="⏱️ Durasi", value=format_durasi(lagu.durasi), inline=True)
+    embed.add_field(
+        name="📥 Antrean", value=f"{len(g.antrean)} lagu menunggu", inline=True
+    )
+    embed.add_field(
+        name="🔊 Volume", value=f"{int(g.volume * 100)}%", inline=True
+    )
+    if lagu.requester_id:
+        embed.add_field(
+            name="🙋 Diminta oleh", value=f"<@{lagu.requester_id}>", inline=True
+        )
+    embed.add_field(
+        name="📡 Sumber",
+        value="Spotify 🎧" if lagu.sumber == "spotify" else "YouTube ▶️",
+        inline=True,
+    )
+    if lagu.thumbnail:
+        embed.set_thumbnail(url=lagu.thumbnail)
+    embed.set_footer(text="Ashuna Music Bot ♡ • /queue untuk lihat antrean")
+    return embed
+
+
+# ---------- Spotify: ubah link jadi daftar lagu ----------
+def spotify_ke_lagu(track: dict, requester_id: int) -> Lagu:
+    artis = ", ".join(a["name"] for a in track.get("artists", [])) or "-"
+    album = track.get("album", {}).get("name", "")
+    cover = ""
+    images = track.get("album", {}).get("images", [])
+    if images:
+        cover = images[0]["url"]
+    return Lagu(
+        judul=track.get("name", "?"),
+        artis=artis,
+        album=album,
+        durasi=int(track.get("duration_ms", 0) // 1000),
+        url=track.get("external_urls", {}).get("spotify", ""),
+        thumbnail=cover,
+        query=f"{artis} - {track.get('name', '')}",
+        requester_id=requester_id,
+        sumber="spotify",
+    )
+
+
+async def ambil_spotify(jenis: str, sid: str, requester_id: int) -> list[Lagu]:
+    """Kembalikan daftar lagu dari link Spotify (track = 1 lagu)."""
+    if not SPOTIFY_OK:
+        return []
+    try:
+        if jenis == "track":
+            track = await asyncio.to_thread(sp.track, sid)
+            return [spotify_ke_lagu(track, requester_id)]
+        if jenis == "album":
+            album = await asyncio.to_thread(sp.album, sid)
+            return [
+                spotify_ke_lagu(t, requester_id)
+                for t in album.get("tracks", {}).get("items", [])
+            ][:100]
+        if jenis == "playlist":
+            hasil: list[Lagu] = []
+            offset = 0
+            while len(hasil) < 100:
+                page = await asyncio.to_thread(
+                    sp.playlist_items, sid, offset=offset, limit=100
+                )
+                items = page.get("items", [])
+                if not items:
+                    break
+                for it in items:
+                    t = it.get("track")
+                    if t:
+                        hasil.append(spotify_ke_lagu(t, requester_id))
+                offset += len(items)
+                if len(items) < 100:
+                    break
+            return hasil[:100]
+    except Exception as e:
+        print(f"[spotify] gagal ambil {jenis}: {e}")
+    return []
+
+
+# ---------- Pemutar ----------
+async def putar_berikutnya(guild_id: int):
+    g = get_musik(guild_id)
+    g.sedang = None
+    g.sedang_memutar = False
+    if not g.antrean or not g.voice or not g.voice.is_connected():
+        return
+    lagu = g.antrean.pop(0)
+    g.sedang = lagu
+
+    # Cari audio YouTube-nya (untuk lagu Spotify, cari dari judul+artis)
+    target = lagu.url if (lagu.sumber == "youtube" and YOUTUBE_RE.search(lagu.url)) else lagu.query
+    info = await cari_youtube(target)
+    if not info:
+        if g.channel_teks:
+            await g.channel_teks.send(
+                f"⚠️ Tidak ketemu audio untuk **{lagu.judul}** — dilewati ya."
+            )
+        await putar_berikutnya(guild_id)
+        return
+
+    stream_url = info.get("url")
+    if not stream_url:
+        await putar_berikutnya(guild_id)
+        return
+    # Lengkapi info dari YouTube kalau dari Spotify belum lengkap
+    if not lagu.durasi:
+        lagu.durasi = int(info.get("duration") or 0)
+    if not lagu.thumbnail:
+        lagu.thumbnail = info.get("thumbnail", "")
+    if lagu.sumber == "search":
+        lagu.judul = info.get("title", lagu.judul)
+        lagu.artis = info.get("uploader", lagu.artis)
+        lagu.url = info.get("webpage_url", lagu.url)
+
+    def setelah_selesai(error):
+        if error:
+            print(f"[player] error: {error}")
+        asyncio.run_coroutine_threadsafe(putar_berikutnya(guild_id), bot.loop)
+
+    source = discord.PCMVolumeTransformer(
+        discord.FFmpegPCMAudio(
+            stream_url,
+            before_options="-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
+            options="-vn",
+        ),
+        volume=g.volume,
+    )
+    try:
+        g.voice.play(source, after=setelah_selesai)
+    except Exception as e:
+        print(f"[player] gagal play: {e}")
+        await putar_berikutnya(guild_id)
+        return
+    g.sedang_memutar = True
+    if g.channel_teks:
+        await g.channel_teks.send(embed=embed_sekarang(lagu, guild_id))
+
+
+# ---------- Bot ----------
+intents = discord.Intents.default()
+intents.voice_states = True
+bot = commands.Bot(command_prefix="!", intents=intents)
+
+
+@bot.event
+async def on_ready():
+    await bot.tree.sync()
+    print(f"Ashuna Music Bot online sebagai {bot.user} | Spotify: {'OK' if SPOTIFY_OK else 'belum dikonfigurasi'}")
+    print(f"Slash commands: {len(bot.tree.get_commands())}")
+
+
+async def pastikan_voice(interaction: discord.Interaction) -> bool:
+    g = get_musik(interaction.guild_id)
+    if not interaction.user.voice or not interaction.user.voice.channel:
+        await interaction.response.send_message(
+            "Masuk dulu ke voice channel ya, baru aku bisa ikut~ 🎤", ephemeral=True
+        )
+        return False
+    channel = interaction.user.voice.channel
+    if g.voice and g.voice.is_connected():
+        if g.voice.channel.id != channel.id:
+            await g.voice.move_to(channel)
+    else:
+        g.voice = await channel.connect()
+    g.channel_teks = interaction.channel
+    return True
+
+
+@bot.tree.command(name="play", description="Putar lagu dari link Spotify / YouTube / judul lagu")
+@app_commands.describe(masukan="Link Spotify, link YouTube, atau judul lagu")
+async def play(interaction: discord.Interaction, masukan: str):
+    await interaction.response.defer()
+    if not await pastikan_voice(interaction):
+        return
+    g = get_musik(interaction.guild_id)
+    requester = interaction.user.id
+    lagu_baru: list[Lagu] = []
+
+    m = SPOTIFY_RE.search(masukan)
+    if m:
+        if not SPOTIFY_OK:
+            await interaction.followup.send(
+                "Link Spotify butuh kredensial API Spotify dulu~\n"
+                "Isi `SPOTIFY_CLIENT_ID` & `SPOTIFY_CLIENT_SECRET` di .env / Railway Variables "
+                "(gratis dari https://developer.spotify.com/dashboard), lalu restart bot. "
+                "Sementara itu kamu tetap bisa pakai link YouTube atau judul lagu. ♡"
+            )
+            return
+        jenis, sid = m.group(1), m.group(2)
+        lagu_baru = await ambil_spotify(jenis, sid, requester)
+        if not lagu_baru:
+            await interaction.followup.send(
+                "Hmm, link Spotify-nya tidak bisa dibaca. Coba link track / playlist / album lain ya."
+            )
+            return
+    elif YOUTUBE_RE.search(masukan):
+        info = await cari_youtube(masukan)
+        if not info:
+            await interaction.followup.send("Link YouTube-nya tidak bisa dibuka~")
+            return
+        lagu_baru = [Lagu(
+            judul=info.get("title", "?"),
+            artis=info.get("uploader", "-"),
+            durasi=int(info.get("duration") or 0),
+            url=info.get("webpage_url", masukan),
+            thumbnail=info.get("thumbnail", ""),
+            query=masukan,
+            requester_id=requester,
+            sumber="youtube",
+        )]
+    else:
+        info = await cari_youtube(f"ytsearch1:{masukan}")
+        if not info:
+            await interaction.followup.send(f"Tidak ketemu lagu untuk \"{masukan}\"~")
+            return
+        lagu_baru = [Lagu(
+            judul=info.get("title", masukan),
+            artis=info.get("uploader", "-"),
+            durasi=int(info.get("duration") or 0),
+            url=info.get("webpage_url", ""),
+            thumbnail=info.get("thumbnail", ""),
+            query=masukan,
+            requester_id=requester,
+            sumber="search",
+        )]
+
+    g.antrean.extend(lagu_baru)
+    if len(lagu_baru) == 1:
+        lagu = lagu_baru[0]
+        posisi = len(g.antrean)
+        if g.sedang_memutar:
+            embed = discord.Embed(
+                title="➕ Ditambahkan ke Antrean",
+                description=f"**[{lagu.judul}]({lagu.url})**" if lagu.url else f"**{lagu.judul}**",
+                color=discord.Color.blurple(),
+            )
+            embed.add_field(name="🎤 Artis", value=lagu.artis, inline=True)
+            embed.add_field(name="⏱️ Durasi", value=format_durasi(lagu.durasi), inline=True)
+            embed.add_field(name="🔢 Posisi antrean", value=f"#{posisi}", inline=True)
+            if lagu.thumbnail:
+                embed.set_thumbnail(url=lagu.thumbnail)
+            await interaction.followup.send(embed=embed)
+        else:
+            await interaction.followup.send(
+                f"🎵 Memutar **{lagu.judul}** — {lagu.artis}~"
+            )
+    else:
+        await interaction.followup.send(
+            f"🎵 Menambahkan **{len(lagu_baru)} lagu** dari Spotify ke antrean~ "
+            f"({lagu_baru[0].judul} dkk.)"
+        )
+    if not g.sedang_memutar:
+        await putar_berikutnya(interaction.guild_id)
+
+
+@bot.tree.command(name="skip", description="Lewati lagu yang sedang diputar")
+async def skip(interaction: discord.Interaction):
+    g = get_musik(interaction.guild_id)
+    if g.voice and g.voice.is_playing():
+        g.voice.stop()
+        await interaction.response.send_message("⏭️ Lagu dilewati~")
+    else:
+        await interaction.response.send_message("Tidak ada lagu yang sedang diputar~", ephemeral=True)
+
+
+@bot.tree.command(name="stop", description="Berhenti & bersihkan antrean")
+async def stop(interaction: discord.Interaction):
+    g = get_musik(interaction.guild_id)
+    g.antrean.clear()
+    if g.voice and (g.voice.is_playing() or g.voice.is_paused()):
+        g.voice.stop()
+    await interaction.response.send_message("⏹️ Musik berhenti & antrean dibersihkan~")
+
+
+@bot.tree.command(name="pause", description="Jeda lagu")
+async def pause(interaction: discord.Interaction):
+    g = get_musik(interaction.guild_id)
+    if g.voice and g.voice.is_playing():
+        g.voice.pause()
+        await interaction.response.send_message("⏸️ Dijeda~")
+    else:
+        await interaction.response.send_message("Tidak ada lagu yang sedang diputar~", ephemeral=True)
+
+
+@bot.tree.command(name="resume", description="Lanjutkan lagu yang dijeda")
+async def resume(interaction: discord.Interaction):
+    g = get_musik(interaction.guild_id)
+    if g.voice and g.voice.is_paused():
+        g.voice.resume()
+        await interaction.response.send_message("▶️ Dilanjutkan~")
+    else:
+        await interaction.response.send_message("Tidak ada lagu yang dijeda~", ephemeral=True)
+
+
+@bot.tree.command(name="queue", description="Lihat antrean lagu")
+async def queue(interaction: discord.Interaction):
+    g = get_musik(interaction.guild_id)
+    embed = discord.Embed(title="📜 Antrean Musik", color=discord.Color.blurple())
+    if g.sedang:
+        embed.add_field(
+            name="🎵 Sedang diputar",
+            value=f"**{g.sedang.judul}** — {g.sedang.artis} ({format_durasi(g.sedang.durasi)})",
+            inline=False,
+        )
+    if g.antrean:
+        baris = []
+        for i, lagu in enumerate(g.antrean[:10], start=1):
+            baris.append(f"`{i}.` **{lagu.judul}** — {lagu.artis} ({format_durasi(lagu.durasi)})")
+        if len(g.antrean) > 10:
+            baris.append(f"...dan {len(g.antrean) - 10} lagu lagi")
+        embed.add_field(name="⏭️ Berikutnya", value="\n".join(baris), inline=False)
+    else:
+        embed.add_field(name="⏭️ Berikutnya", value="Antrean kosong~", inline=False)
+    await interaction.response.send_message(embed=embed)
+
+
+@bot.tree.command(name="nowplaying", description="Info lagu yang sedang diputar")
+async def nowplaying(interaction: discord.Interaction):
+    g = get_musik(interaction.guild_id)
+    if g.sedang and g.sedang_memutar:
+        await interaction.response.send_message(embed=embed_sekarang(g.sedang, interaction.guild_id))
+    else:
+        await interaction.response.send_message("Tidak ada lagu yang sedang diputar~", ephemeral=True)
+
+
+@bot.tree.command(name="volume", description="Atur volume bot (0-100)")
+@app_commands.describe(level="Volume 0 sampai 100")
+async def volume(interaction: discord.Interaction, level: int):
+    g = get_musik(interaction.guild_id)
+    level = max(0, min(100, level))
+    g.volume = level / 100
+    if g.voice and g.voice.source and isinstance(g.voice.source, discord.PCMVolumeTransformer):
+        g.voice.source.volume = g.volume
+    await interaction.response.send_message(f"🔊 Volume diatur ke {level}%~")
+
+
+@bot.tree.command(name="leave", description="Bot keluar dari voice channel")
+async def leave(interaction: discord.Interaction):
+    g = get_musik(interaction.guild_id)
+    g.antrean.clear()
+    if g.voice and g.voice.is_connected():
+        await g.voice.disconnect()
+        g.voice = None
+        await interaction.response.send_message("👋 Ashuna keluar dari voice channel~")
+    else:
+        await interaction.response.send_message("Aku tidak sedang di voice channel~", ephemeral=True)
+
+
+@bot.tree.command(name="music", description="Bantuan Ashuna Music Bot")
+async def music_help(interaction: discord.Interaction):
+    embed = discord.Embed(
+        title="🌙 Ashuna Music Bot — Bantuan",
+        description=(
+            "Halo~! Aku bisa memutar musik dari **link Spotify**, **link YouTube**, "
+            "atau **judul lagu** langsung. Keterangan lagunya selalu tampil di channel ini ♡\n\n"
+            "🎵 `/play <link/judul>` — Putar lagu / tambah ke antrean\n"
+            "   • Link track, playlist, atau album Spotify (maks. 100 lagu)\n"
+            "   • Link video YouTube\n"
+            "   • Atau ketik saja judul lagunya\n"
+            "⏭️ `/skip` — Lewati lagu\n"
+            "⏹️ `/stop` — Berhenti & bersihkan antrean\n"
+            "⏸️ `/pause` • ▶️ `/resume` — Jeda / lanjutkan\n"
+            "📜 `/queue` — Lihat antrean\n"
+            "🎵 `/nowplaying` — Info lagu yang sedang diputar\n"
+            "🔊 `/volume <0-100>` — Atur volume\n"
+            "👋 `/leave` — Keluar dari voice\n\n"
+            "Catatan: link Spotify dibaca infonya dari API Spotify, audionya "
+            "diputar dari YouTube — karena Spotify tidak mengizinkan bot memutar "
+            "audio langsung dari server mereka."
+        ),
+        color=discord.Color.pink(),
+    )
+    await interaction.response.send_message(embed=embed)
+
+
+if __name__ == "__main__":
+    if not DISCORD_TOKEN:
+        raise SystemExit("DISCORD_TOKEN belum diisi di .env")
+    bot.run(DISCORD_TOKEN)

@@ -1,0 +1,3 @@
+# Railway: pasang FFmpeg (dibutuhkan discord.py untuk memutar audio)
+[phases.setup]
+aptPkgs = ["ffmpeg"]
