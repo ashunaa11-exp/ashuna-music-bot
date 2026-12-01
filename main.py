@@ -76,8 +76,11 @@ SPOTIFY_RE = re.compile(
 YOUTUBE_RE = re.compile(r"(youtube\.com|youtu\.be)/")
 URL_RE = re.compile(r"^https?://")
 
-# Nada beep publik untuk /testsuara (Lavalink memutar langsung dari URL HTTP)
-BEEP_URL = "https://www.soundjay.com/buttons/sounds/beep-01a.mp3"
+# Nada beep publik untuk /testsuara (Lavalink memutar langsung dari URL HTTP).
+# Dulu pakai soundjay — Lavalink mengembalikan hasil kosong untuk URL itu
+# (permintaan tercatat, tapi tidak ada track). Sekarang pakai beep pendek
+# dari pustaka suara Google (8 KB, OGG, langsung bisa diunduh).
+BEEP_URL = "https://actions.google.com/sounds/v1/alarms/beep_short.ogg"
 
 
 # ---------- State per server ----------
@@ -142,35 +145,40 @@ def label_sumber(sumber: str) -> str:
 
 def embed_sekarang(track: wavelink.Playable, player: wavelink.Player, guild_id: int) -> discord.Embed:
     info = info_track(track)
+    # Kartu "Sedang Diputar" gaya neo-brutalist (kuning tebal, label kapital,
+    # layout bersih) — sedekat mungkin dengan yang Discord izinkan: embed
+    # hanya bisa punya satu warna garis tepi, judul, deskripsi, field,
+    # thumbnail, dan footer (tidak ada border tebal / bayangan seperti web).
     embed = discord.Embed(
-        title="🎵 Sedang Diputar",
-        description=f"**[{info['judul']}]({info['url']})**" if info["url"] else f"**{info['judul']}**",
-        color=discord.Color.green(),
+        title="▶ SEDANG DIPUTAR",
+        description=(
+            f"**[{info['judul']}]({info['url']})**" if info["url"] else f"**{info['judul']}**"
+        )
+        + f"\n🎤 **{info['artis']}**"
+        + (f"  •  💿 {info['album']}" if info["album"] else ""),
+        color=discord.Color.from_rgb(255, 200, 0),
     )
-    embed.add_field(name="🎤 Artis", value=info["artis"], inline=True)
-    if info["album"]:
-        embed.add_field(name="💿 Album", value=info["album"], inline=True)
     embed.add_field(
-        name="⏱️ Durasi",
-        value="🔴 Live" if info["is_stream"] else format_durasi(info["durasi"]),
+        name="⏱ DURASI",
+        value="🔴 LIVE" if info["is_stream"] else format_durasi(info["durasi"]),
         inline=True,
     )
     embed.add_field(
-        name="📥 Antrean", value=f"{len(player.queue)} lagu menunggu", inline=True
+        name="📥 ANTREAN", value=f"{len(player.queue)} lagu menunggu", inline=True
     )
     embed.add_field(
-        name="🔊 Volume", value=f"{player.volume // 10}%", inline=True
+        name="🔊 VOLUME", value=f"{player.volume // 10}%", inline=True
     )
     if info["requester_id"]:
         embed.add_field(
-            name="🙋 Diminta oleh", value=f"<@{info['requester_id']}>", inline=True
+            name="🙋 DIMINTA OLEH", value=f"<@{info['requester_id']}>", inline=True
         )
     embed.add_field(
-        name="📡 Sumber", value=label_sumber(info["sumber"]), inline=True
+        name="📡 SUMBER", value=label_sumber(info["sumber"]), inline=True
     )
     if info["thumbnail"]:
         embed.set_thumbnail(url=info["thumbnail"])
-    embed.set_footer(text="Ashuna Music Bot ♡ • /queue untuk lihat antrean")
+    embed.set_footer(text="ASHUNA MUSIC ♡ • /queue untuk lihat antrean")
     return embed
 
 
