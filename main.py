@@ -1644,6 +1644,19 @@ async def musiccard(
 # ---------- Ngomong (TTS suara wanita) ----------
 # Suara utama: Microsoft Edge TTS, suara wanita Indonesia
 # id-ID-GadisNeural (lebih natural daripada Google Translate TTS).
+# Prosodi pilihan pengguna (varian B, "wanita usia 20-25 tahun"):
+# pitch +25Hz (~+12% dari nada dasar Gadis, lebih muda/cerah) dan
+# rate +5% (sedikit lebih cepat). Catatan: edge-tts hanya menerima
+# pitch dalam Hz (mis. "+25Hz"), bukan persen.
+# Intonasi mengikuti tanda baca secara alami karena GadisNeural adalah
+# suara neural — modelnya menaikkan nada di kalimat tanya (?),
+# memberi penekanan di seru (!), menurunkan nada di titik (.), dan
+# jeda di koma (,). Tag SSML seperti <break> TIDAK bisa disisipkan
+# (edge-tts meng-escape semua tag jadi teks biasa), jadi intonasi
+# dijamin lewat teksnya sendiri: _rapikan_teks_tts merapikan tanda
+# baca (tanda seru/tanya berulang diciutkan, baris baru jadi spasi,
+# kalimat terakhir dipastikan diakhiri tanda baca) supaya model
+# mendapat isyarat intonasi yang jelas.
 # edge-tts menghasilkan file MP3 lokal, lalu file itu disajikan lewat
 # server HTTP kecil di bot ini supaya Lavalink bisa memutarnya
 # (Lavalink hanya bisa memutar dari URL). Alamat server diambil dari
@@ -1654,8 +1667,25 @@ async def musiccard(
 TTS_MAKS_KARAKTER = 500
 TTS_POTONG = 180
 TTS_VOICE = "id-ID-GadisNeural"
+TTS_PITCH = "+25Hz"
+TTS_RATE = "+5%"
 TTS_DIR = os.getenv("TTS_DIR", "tts_cache")
 TTS_PORT = int(os.getenv("TTS_PORT", "8080"))
+
+
+def _rapikan_teks_tts(teks: str) -> str:
+    """Rapikan teks supaya model neural mendapat isyarat intonasi
+    yang jelas dari tanda baca: baris baru jadi spasi, spasi ganda
+    diciutkan, tanda seru/tanya berulang diciutkan jadi satu
+    (supaya tidak over-ekspresif), dan kalimat terakhir dipastikan
+    diakhiri tanda baca (., !, ?, ... atau …) supaya nadanya turun
+    dengan benar di akhir."""
+    teks = re.sub(r"\s+", " ", teks.replace("\n", " ")).strip()
+    teks = re.sub(r"!{2,}", "!", teks)
+    teks = re.sub(r"\?{2,}", "?", teks)
+    if teks and teks[-1] not in ".!?…":
+        teks += "."
+    return teks
 
 
 def _tts_base_url() -> str:
@@ -1712,7 +1742,9 @@ async def _buat_track_tts(teks: str, requester_id: int) -> list:
         path = os.path.join(TTS_DIR, nama_file)
         try:
             os.makedirs(TTS_DIR, exist_ok=True)
-            await edge_tts.Communicate(teks, TTS_VOICE).save(path)
+            await edge_tts.Communicate(
+                _rapikan_teks_tts(teks), TTS_VOICE, pitch=TTS_PITCH, rate=TTS_RATE
+            ).save(path)
             url = f"{_tts_base_url()}/tts/{nama_file}"
             daftar = await cari_track(url)
             if daftar:
@@ -1734,7 +1766,7 @@ async def _buat_track_tts(teks: str, requester_id: int) -> list:
             _hapus_file_tts(path)
     # Fallback: Google Translate TTS per potong.
     tracks = []
-    for pot in _bagi_teks_tts(teks):
+    for pot in _bagi_teks_tts(_rapikan_teks_tts(teks)):
         try:
             daftar = await cari_track(_url_tts(pot))
         except Exception:
