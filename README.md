@@ -67,13 +67,19 @@ di server bot; font DejaVu di-install lewat `Dockerfile`.
 ## Ngomong (`/ngomong`)
 
 `/ngomong <teks>` membuat bot berbicara di voice channel dengan suara wanita
-(TTS Google Translate, bahasa Indonesia, maks. 500 karakter). Teks dibagi
-jadi potongan ≤180 karakter dan diputar berurutan lewat Lavalink (sama
-seperti beep `/testsuara`). Kalau tidak ada musik yang diputar, bot join
-voice, ngomong, lalu keluar sendiri setelah selesai; kalau ada lagu yang
-sedang jalan, bot ngomong setelah lagu itu selesai. Potongan TTS tidak
-memunculkan kartu "Sedang Diputar", tidak masuk riwayat Previous, dan tidak
-mengubah status voice channel.
+Indonesia yang natural (**Microsoft Edge TTS, suara `id-ID-GadisNeural`**,
+maks. 500 karakter). Bot menghasilkan file MP3 dengan `edge-tts`, lalu
+menyajikannya lewat server HTTP kecil di bot (port `TTS_PORT`, default
+8080) supaya Lavalink bisa memutarnya; alamat server diambil dari
+`RAILWAY_PRIVATE_DOMAIN` (jaringan privat Railway) atau `TTS_BASE_URL`.
+File MP3 dihapus setelah selesai diputar (plus bersih-bersih berkala tiap
+5 menit untuk file berumur >10 menit). Kalau Edge TTS gagal (mis. layanan
+Microsoft tidak terjangkau), bot otomatis fallback ke Google Translate TTS
+per potong (maks. 180 karakter per potong). Kalau tidak ada musik yang
+diputar, bot join voice, ngomong, lalu keluar sendiri setelah selesai;
+kalau ada lagu yang sedang jalan, bot ngomong setelah lagu itu selesai.
+Potongan TTS tidak memunculkan kartu "Sedang Diputar", tidak masuk
+riwayat Previous, dan tidak mengubah status voice channel.
 
 `/play` menerima:
 - Link **track Spotify** — 1 lagu

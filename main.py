@@ -45,16 +45,29 @@ import io
 import json
 import os
 import re
+import time
 import traceback
 import urllib.parse
+import uuid
 from dataclasses import dataclass, field
 
 import aiohttp
 import discord
 import wavelink
+from aiohttp import web
 from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
+
+# edge-tts dipakai /ngomong (suara wanita GadisNeural, lebih natural).
+# Di-import defensif supaya bot tetap jalan kalau dependensinya belum ada
+# (saat itu /ngomong fallback ke Google Translate TTS).
+try:
+    import edge_tts
+
+    EDGE_TTS_OK = True
+except Exception:
+    EDGE_TTS_OK = False
 
 # Pillow + qrcode dipakai /musiccard (render kartu JPG ala kartu ID).
 # Di-import defensif supaya bot tetap jalan kalau dependensinya belum ada.
@@ -610,6 +623,16 @@ intents.voice_states = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
 
+async def setup_hook():
+    # Sekali saat bot start: server HTTP file TTS + bersih-bersih berkala.
+    asyncio.create_task(_jalankan_server_tts())
+    if not _bersihkan_tts.is_running():
+        _bersihkan_tts.start()
+
+
+bot.setup_hook = setup_hook
+
+
 async def hubungkan_node() -> bool:
     """Hubungkan bot ke server Lavalink (sekali saja; wavelink akan
     mencoba ulang sendiri kalau node sempat putus)."""
@@ -721,6 +744,13 @@ async def on_wavelink_track_end(payload: wavelink.TrackEndEventPayload):
     # Lagu terakhir habis dan antrean kosong: hapus status voice channel.
     # Kalau masih ada lagu berikutnya, statusnya akan ditimpa oleh
     # on_wavelink_track_start lagu itu.
+    # Hapus file TTS lokal yang sudah selesai diputar.
+    try:
+        berkas = getattr(payload.track.extras, "tts_file", None)
+        if berkas:
+            _hapus_file_tts(berkas)
+    except Exception:
+        pass
     player = payload.player
     if player and player.guild and len(player.queue) == 0:
         await atur_status_voice(player, None)
@@ -1612,16 +1642,116 @@ async def musiccard(
 
 
 # ---------- Ngomong (TTS suara wanita) ----------
-# Suara TTS gratis Google Translate (bahasa Indonesia, suara wanita),
-# diputar lewat Lavalink dari URL HTTP langsung — sama seperti beep
-# /testsuara. Google membatasi ~200 karakter per request, jadi teks
-# panjang dibagi jadi beberapa potong (maks. 180 karakter, dipotong
-# di batas kalimat/kata) lalu diputar berurutan sebagai track TTS
-# (tanpa embed Sedang Diputar / riwayat / status voice). Kalau bot
-# join voice khusus untuk ngomong (tidak ada musik), bot keluar
-# sendiri setelah selesai.
+# Suara utama: Microsoft Edge TTS, suara wanita Indonesia
+# id-ID-GadisNeural (lebih natural daripada Google Translate TTS).
+# edge-tts menghasilkan file MP3 lokal, lalu file itu disajikan lewat
+# server HTTP kecil di bot ini supaya Lavalink bisa memutarnya
+# (Lavalink hanya bisa memutar dari URL). Alamat server diambil dari
+# RAILWAY_PRIVATE_DOMAIN (jaringan privat Railway antar service) atau
+# TTS_BASE_URL kalau diisi manual. Kalau edge-tts gagal (mis. layanan
+# Microsoft tidak terjangkau), fallback ke Google Translate TTS
+# per potong seperti sebelumnya — jadi bot tetap ngomong.
 TTS_MAKS_KARAKTER = 500
 TTS_POTONG = 180
+TTS_VOICE = "id-ID-GadisNeural"
+TTS_DIR = os.getenv("TTS_DIR", "tts_cache")
+TTS_PORT = int(os.getenv("TTS_PORT", "8080"))
+
+
+def _tts_base_url() -> str:
+    base = os.getenv("TTS_BASE_URL")
+    if base:
+        return base.rstrip("/")
+    domain = os.getenv("RAILWAY_PRIVATE_DOMAIN")
+    if domain:
+        return f"http://{domain}:{TTS_PORT}"
+    return f"http://127.0.0.1:{TTS_PORT}"
+
+
+def _hapus_file_tts(path: str | None):
+    if not path:
+        return
+    try:
+        if os.path.isfile(path):
+            os.remove(path)
+    except Exception as e:
+        print(f"[tts] gagal hapus {path}: {e}")
+
+
+async def _jalankan_server_tts():
+    """Server HTTP kecil untuk file TTS, supaya Lavalink bisa memutarnya."""
+    os.makedirs(TTS_DIR, exist_ok=True)
+    app = web.Application()
+    app.router.add_static("/tts/", TTS_DIR, show_index=False)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", TTS_PORT)
+    await site.start()
+    print(f"[tts] server file TTS jalan di :{TTS_PORT} (base {_tts_base_url()})")
+
+
+@tasks.loop(minutes=5)
+async def _bersihkan_tts():
+    """Hapus file TTS yang sudah berumur >10 menit (pengaman kalau ada
+    file yang tidak terhapus saat track selesai)."""
+    try:
+        kini = time.time()
+        for nama in os.listdir(TTS_DIR):
+            path = os.path.join(TTS_DIR, nama)
+            if os.path.isfile(path) and kini - os.path.getmtime(path) > 600:
+                os.remove(path)
+    except Exception as e:
+        print(f"[tts] gagal bersih-bersih: {e}")
+
+
+async def _buat_track_tts(teks: str, requester_id: int) -> list:
+    """Buat track TTS untuk teks. Coba edge-tts (GadisNeural) dulu;
+    kalau gagal, fallback ke Google Translate TTS per potong."""
+    if EDGE_TTS_OK:
+        nama_file = f"{uuid.uuid4().hex}.mp3"
+        path = os.path.join(TTS_DIR, nama_file)
+        try:
+            os.makedirs(TTS_DIR, exist_ok=True)
+            await edge_tts.Communicate(teks, TTS_VOICE).save(path)
+            url = f"{_tts_base_url()}/tts/{nama_file}"
+            daftar = await cari_track(url)
+            if daftar:
+                t = daftar[0]
+                isi_extras(
+                    t,
+                    requester_id=requester_id,
+                    judul=f"🔊 Ngomong: {teks[:60]}",
+                    artis="Ashuna (TTS)",
+                    sumber="tts",
+                    is_tts=True,
+                )
+                t.extras.tts_file = path
+                return [t]
+            print("[ngomong] Lavalink tidak bisa memuat file TTS lokal, fallback ke Google")
+            _hapus_file_tts(path)
+        except Exception as e:
+            print(f"[ngomong] edge-tts gagal: {e}")
+            _hapus_file_tts(path)
+    # Fallback: Google Translate TTS per potong.
+    tracks = []
+    for pot in _bagi_teks_tts(teks):
+        try:
+            daftar = await cari_track(_url_tts(pot))
+        except Exception:
+            continue
+        if not daftar:
+            continue
+        t = daftar[0]
+        isi_extras(
+            t,
+            requester_id=requester_id,
+            judul=f"🔊 Ngomong: {pot[:60]}",
+            artis="Ashuna (TTS)",
+            sumber="tts",
+            is_tts=True,
+        )
+        tracks.append(t)
+    return tracks
 
 
 def _url_tts(teks: str) -> str:
@@ -1735,32 +1865,13 @@ async def ngomong(interaction: discord.Interaction, teks: str):
     player = await pastikan_player(interaction)
     if not player:
         return
-    potongan = _bagi_teks_tts(teks)
     state = get_state(interaction.guild_id)
     # Kalau lagi tidak ada musik, bot join khusus untuk ngomong dan
     # keluar sendiri setelah selesai.
     tts_saja = not (player.playing or player.paused or len(player.queue) > 0)
     state.tts_saja = tts_saja
     state.tts_dimainkan = False
-    tracks = []
-    for pot in potongan:
-        try:
-            daftar = await cari_track(_url_tts(pot))
-        except Exception as e:
-            print(f"[ngomong] gagal muat potongan TTS: {e}")
-            continue
-        if not daftar:
-            continue
-        t = daftar[0]
-        isi_extras(
-            t,
-            requester_id=interaction.user.id,
-            judul=f"🔊 Ngomong: {pot[:60]}",
-            artis="Ashuna (TTS)",
-            sumber="tts",
-            is_tts=True,
-        )
-        tracks.append(t)
+    tracks = await _buat_track_tts(teks, interaction.user.id)
     if not tracks:
         await interaction.followup.send("⚠️ Gagal membuat suara, coba lagi ya~")
         return
