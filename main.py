@@ -29,6 +29,7 @@
 import asyncio
 import os
 import re
+import traceback
 from dataclasses import dataclass, field
 
 import discord
@@ -348,8 +349,36 @@ async def pastikan_voice(interaction: discord.Interaction) -> bool:
                 ephemeral=True,
             )
             return False
+        except Exception as e:
+            # Kegagalan connect (mis. PyNaCl tidak terpasang / tidak ada izin
+            # Connect) harus dilaporkan, bukan dibiarkan gantung.
+            print(f"[voice] gagal connect: {e}")
+            traceback.print_exc()
+            await interaction.followup.send(
+                f"Tidak bisa masuk voice channel: {e}", ephemeral=True
+            )
+            return False
     g.channel_teks = interaction.channel
     return True
+
+
+@bot.tree.error
+async def on_app_command_error(interaction: discord.Interaction, error: Exception):
+    """Penangkap error global: /play tidak boleh lagi gantung di 'thinking...'.
+
+    Setiap error command dicetak lengkap ke log Railway dan dilaporkan ke user
+    supaya penyebabnya langsung terlihat.
+    """
+    print(f"[command error] {type(error).__name__}: {error}")
+    traceback.print_exc()
+    try:
+        pesan = f"⚠️ Terjadi error: {error}"
+        if interaction.response.is_done():
+            await interaction.followup.send(pesan, ephemeral=True)
+        else:
+            await interaction.response.send_message(pesan, ephemeral=True)
+    except Exception:
+        pass
 
 
 @bot.tree.command(name="play", description="Putar lagu dari link Spotify / YouTube / judul lagu")
