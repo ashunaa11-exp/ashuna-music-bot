@@ -36,6 +36,7 @@ import re
 import traceback
 from dataclasses import dataclass
 
+import aiohttp
 import discord
 import wavelink
 from discord import app_commands
@@ -249,11 +250,71 @@ def isi_extras(track: wavelink.Playable, *, requester_id: int, judul=None, artis
 
 
 # ---------- Pencarian di Lavalink ----------
+def _id_video_youtube(url: str) -> str | None:
+    m = re.search(r"(?:v=|youtu\.be/|/shorts/|/embed/|/live/)([A-Za-z0-9_-]{11})", url)
+    return m.group(1) if m else None
+
+
+async def judul_dari_link_youtube(url: str) -> str | None:
+    """Ambil 'Artis - Judul' video YouTube lewat oEmbed (endpoint publik,
+    tanpa auth), supaya link bisa dicari lewat YouTube Music. Kembalikan
+    None kalau oEmbed gagal."""
+    try:
+        # trust_env=True: pakai proxy dari environment kalau ada (mis. saat
+        # dijalankan di sandbox); di Railway tidak ada proxy, jadi langsung.
+        async with aiohttp.ClientSession(trust_env=True) as s:
+            async with s.get(
+                "https://www.youtube.com/oembed",
+                params={"url": url, "format": "json"},
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as r:
+                if r.status != 200:
+                    return None
+                data = await r.json()
+        judul = (data.get("title") or "").strip()
+        artis = (data.get("author_name") or "").strip()
+        if not judul:
+            return None
+        # Judul oEmbed video musik biasanya sudah "Artis - Judul", jadi
+        # jangan tambahkan nama artis dua kali.
+        if artis and judul.lower().startswith(artis.lower() + " - "):
+            return judul
+        return f"{artis} - {judul}" if artis else judul
+    except Exception as e:
+        print(f"[lavalink] oEmbed gagal untuk '{url}': {e}")
+        return None
+
+
 async def cari_track(query: str) -> list[wavelink.Playable]:
     """Cari lagu di Lavalink. URL langsung: Lavalink yang resolve.
     Judul lagu: SoundCloud dulu (paling andal dari Railway), baru
-    YouTube Music kalau SoundCloud kosong/gagal."""
+    YouTube Music kalau SoundCloud kosong/gagal.
+    Link YouTube langsung gagal di Lavalink (routeFromVideoId: klien
+    video butuh login, TV tidak dipakai untuk memuat info video) —
+    jadi ambil judulnya lewat oEmbed lalu cari lewat YouTube Music
+    (jalur yang berhasil). Kalau video itu ada di hasil pencarian,
+    pakai video yang persis sama dengan linknya."""
     try:
+        if YOUTUBE_RE.search(query):
+            vid = _id_video_youtube(query)
+            q = await judul_dari_link_youtube(query)
+            if q:
+                try:
+                    hasil = await wavelink.Playable.search(
+                        q, source=wavelink.TrackSource.YouTubeMusic
+                    )
+                    daftar = _ke_daftar(hasil)
+                    if daftar:
+                        if vid:
+                            for t in daftar:
+                                if vid in (t.uri or ""):
+                                    return [t]
+                        return daftar
+                except Exception as e:
+                    print(f"[lavalink] YouTube Music gagal untuk '{q}': {e}")
+            # Fallback: kirim URL mentah (perilaku lama).
+            hasil = await wavelink.Playable.search(query)
+            return _ke_daftar(hasil)
         if URL_RE.match(query):
             hasil = await wavelink.Playable.search(query)
         else:
