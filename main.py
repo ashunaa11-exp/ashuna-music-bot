@@ -28,10 +28,12 @@
 
 import asyncio
 import ctypes.util
+import glob
 import os
 import re
 import shutil
 import traceback
+import uuid
 from dataclasses import dataclass, field
 
 import discord
@@ -75,8 +77,9 @@ YDL_OPTS = {
     "format": "bestaudio/best",
     "quiet": True,
     "noplaylist": True,
-    "default_search": "ytsearch",
     "no_warnings": True,
+    "noprogress": True,
+    "default_search": "ytsearch",
     "extract_flat": False,
     # Gagal cepat, jangan gantung: YouTube kadang memblokir IP datacenter
     # (Railway) dengan bot-check — lebih baik cepat gagal + fallback.
@@ -91,6 +94,18 @@ YDL_OPTS = {
         },
     },
 }
+
+# Audio diunduh dulu ke file sementara, baru diputar — JANGAN streaming URL
+# langsung. URL googlevideo dari client Android di-403 oleh Google kalau
+# diambil ffmpeg (User-Agent Lavf ditolak), tapi yt-dlp sendiri berhasil
+# mengunduhnya karena memakai header client yang benar.
+DOWNLOAD_DIR = "/tmp/ashuna-music"
+os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+for _f in os.listdir(DOWNLOAD_DIR):  # bersihkan sisa unduhan deployment lama
+    try:
+        os.remove(os.path.join(DOWNLOAD_DIR, _f))
+    except OSError:
+        pass
 
 
 async def cari_dengan_timeout(query: str, timeout: int = 45) -> dict | None:
@@ -139,6 +154,60 @@ async def cari_youtube(query: str) -> dict | None:
     return await asyncio.to_thread(_yt_extract, query)
 
 
+def _yt_download(query: str) -> tuple[dict | None, str | None]:
+    """Ekstrak + UNDUH audio ke file sementara. Kembalikan (info, path file).
+
+    Dijalankan di thread terpisah (blocking). Path dicari lewat tag unik di
+    nama file, bukan lewat prepare_filename, supaya tidak salah kalau ext
+    hasil unduhan berbeda dari perkiraan.
+    """
+    tag = uuid.uuid4().hex[:8]
+    opts = dict(YDL_OPTS)
+    opts["outtmpl"] = os.path.join(DOWNLOAD_DIR, f"%(id)s-{tag}.%(ext)s")
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        try:
+            info = ydl.extract_info(query, download=True)
+        except Exception as e:
+            print(f"[yt-dlp] gagal unduh: {e}")
+            return None, None
+    if not info:
+        return None, None
+    if "entries" in info:  # hasil search
+        entries = [e for e in info["entries"] if e]
+        if not entries:
+            return None, None
+        info = entries[0]
+    hasil = glob.glob(os.path.join(DOWNLOAD_DIR, f"*-{tag}.*"))
+    if not hasil:
+        print(f"[yt-dlp] unduhan tidak ketemu untuk '{query}'")
+        return info, None
+    return info, hasil[0]
+
+
+async def unduh_dengan_timeout(query: str, timeout: int = 120) -> tuple[dict | None, str | None]:
+    """Unduh yt-dlp dengan batas waktu supaya /play tidak gantung."""
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(_yt_download, query), timeout=timeout)
+    except asyncio.TimeoutError:
+        print(f"[yt-dlp] timeout unduh ({timeout} dtk): {query}")
+        return None, None
+
+
+async def unduh_audio(query: str) -> tuple[dict | None, str | None]:
+    """Unduh audio: YouTube dulu, fallback ke SoundCloud kalau YouTube gagal.
+
+    Fallback hanya untuk pencarian (judul / lagu Spotify), bukan untuk link
+    YouTube langsung — link yang dikasih user jangan diganti lagunya.
+    """
+    info, path = await unduh_dengan_timeout(query)
+    if info and path:
+        return info, path
+    if YOUTUBE_RE.search(query):
+        return None, None
+    print(f"[audio] YouTube gagal untuk '{query}', coba SoundCloud...")
+    return await unduh_dengan_timeout(f"scsearch1:{query}")
+
+
 # ---------- Model lagu & antrean ----------
 @dataclass
 class Lagu:
@@ -161,6 +230,7 @@ class MusikGuild:
     channel_teks: discord.TextChannel | None = None
     volume: float = 0.5
     sedang_memutar: bool = False
+    file_saat_ini: str = ""  # file audio sementara yang sedang diputar
 
 
 musik: dict[int, MusikGuild] = {}
@@ -170,6 +240,17 @@ def get_musik(guild_id: int) -> MusikGuild:
     if guild_id not in musik:
         musik[guild_id] = MusikGuild()
     return musik[guild_id]
+
+
+def hapus_file_saat_ini(guild_id: int):
+    """Hapus file audio sementara lagu yang sedang diputar (kalau ada)."""
+    g = get_musik(guild_id)
+    if g.file_saat_ini:
+        try:
+            os.remove(g.file_saat_ini)
+        except OSError:
+            pass
+        g.file_saat_ini = ""
 
 
 def format_durasi(detik: int) -> str:
@@ -277,27 +358,24 @@ async def putar_berikutnya(guild_id: int):
     g = get_musik(guild_id)
     g.sedang = None
     g.sedang_memutar = False
+    hapus_file_saat_ini(guild_id)
     if not g.antrean or not g.voice or not g.voice.is_connected():
         return
     lagu = g.antrean.pop(0)
     g.sedang = lagu
 
-    # Cari audio YouTube-nya (untuk lagu Spotify, cari dari judul+artis)
+    # Unduh audio-nya dulu (untuk lagu Spotify, cari dari judul+artis).
+    # File lokal diputar ffmpeg — tidak kena 403 googlevideo seperti URL stream.
     target = lagu.url if (lagu.sumber == "youtube" and YOUTUBE_RE.search(lagu.url)) else lagu.query
-    info = await cari_audio(target)
-    if not info:
+    info, path = await unduh_audio(target)
+    if not info or not path:
         if g.channel_teks:
             await g.channel_teks.send(
                 f"⚠️ Tidak ketemu audio untuk **{lagu.judul}** — dilewati ya."
             )
         await putar_berikutnya(guild_id)
         return
-
-    stream_url = info.get("url")
-    if not stream_url:
-        await putar_berikutnya(guild_id)
-        return
-    # Lengkapi info dari YouTube kalau dari Spotify belum lengkap
+    # Lengkapi info dari hasil unduhan kalau dari Spotify belum lengkap
     if not lagu.durasi:
         lagu.durasi = int(info.get("duration") or 0)
     if not lagu.thumbnail:
@@ -306,6 +384,7 @@ async def putar_berikutnya(guild_id: int):
         lagu.judul = info.get("title", lagu.judul)
         lagu.artis = info.get("uploader", lagu.artis)
         lagu.url = info.get("webpage_url", lagu.url)
+    g.file_saat_ini = path
 
     def setelah_selesai(error):
         if error:
@@ -317,14 +396,11 @@ async def putar_berikutnya(guild_id: int):
                     g.channel_teks.send(f"⚠️ Pemutar error: `{error}`"),
                     bot.loop,
                 )
+        hapus_file_saat_ini(guild_id)
         asyncio.run_coroutine_threadsafe(putar_berikutnya(guild_id), bot.loop)
 
     source = discord.PCMVolumeTransformer(
-        discord.FFmpegPCMAudio(
-            stream_url,
-            before_options="-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
-            options="-vn",
-        ),
+        discord.FFmpegPCMAudio(path, options="-vn"),
         volume=g.volume,
     )
     try:
@@ -523,6 +599,7 @@ async def stop(interaction: discord.Interaction):
     g.antrean.clear()
     if g.voice and (g.voice.is_playing() or g.voice.is_paused()):
         g.voice.stop()
+    hapus_file_saat_ini(interaction.guild_id)
     await interaction.response.send_message("⏹️ Musik berhenti & antrean dibersihkan~")
 
 
@@ -592,6 +669,7 @@ async def volume(interaction: discord.Interaction, level: int):
 async def leave(interaction: discord.Interaction):
     g = get_musik(interaction.guild_id)
     g.antrean.clear()
+    hapus_file_saat_ini(interaction.guild_id)
     if g.voice and g.voice.is_connected():
         await g.voice.disconnect()
         g.voice = None
