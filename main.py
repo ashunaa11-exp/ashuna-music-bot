@@ -87,7 +87,7 @@ BEEP_URL = "https://actions.google.com/sounds/v1/alarms/beep_short.ogg"
 @dataclass
 class GuildState:
     channel_teks: discord.TextChannel | None = None
-    volume: int = 100  # 0-100 (Lavalink: 0-1000)
+    volume: int = 100  # 0-100 (wavelink/Lavalink: 100 = 100%)
 
 
 guilds: dict[int, GuildState] = {}
@@ -167,7 +167,7 @@ def embed_sekarang(track: wavelink.Playable, player: wavelink.Player, guild_id: 
         name="📥 ANTREAN", value=f"{len(player.queue)} lagu menunggu", inline=True
     )
     embed.add_field(
-        name="🔊 VOLUME", value=f"{player.volume // 10}%", inline=True
+        name="🔊 VOLUME", value=f"{player.volume}%", inline=True
     )
     if info["requester_id"]:
         embed.add_field(
@@ -456,7 +456,8 @@ async def pastikan_player(interaction: discord.Interaction) -> wavelink.Player |
         return None
     # Antrean jalan otomatis ke lagu berikut (tanpa rekomendasi).
     player.autoplay = wavelink.AutoPlayMode.partial
-    await player.set_volume(state.volume * 10)
+    # wavelink: volume 100 = 100% (skala 0-1000 hanya untuk boost di atas 100%).
+    await player.set_volume(state.volume)
     state.channel_teks = interaction.channel
     return player
 
@@ -686,8 +687,8 @@ async def volume(interaction: discord.Interaction, level: int):
     state.volume = level
     player = get_player(interaction.guild)
     if player:
-        # Lavalink memakai skala 0-1000 — berlaku langsung, juga saat lagu jalan.
-        await player.set_volume(level * 10)
+        # wavelink: volume 100 = 100% — berlaku langsung, juga saat lagu jalan.
+        await player.set_volume(level)
     await interaction.response.send_message(f"🔊 Volume diatur ke {level}%~")
 
 
