@@ -309,7 +309,10 @@ async def cari_track(query: str) -> list[wavelink.Playable]:
                             for t in daftar:
                                 if vid in (t.uri or ""):
                                     return [t]
-                        return daftar
+                        # Video persis dari link tidak ada di hasil
+                        # pencarian — pakai hasil teratas saja, JANGAN
+                        # seluruh daftar (satu link = satu lagu, bukan 20).
+                        return [daftar[0]]
                 except Exception as e:
                     print(f"[lavalink] YouTube Music gagal untuk '{q}': {e}")
             # Fallback: kirim URL mentah (perilaku lama).
