@@ -27,6 +27,7 @@
 # Butuh FFmpeg terpasang di mesin yang menjalankan bot.
 
 import asyncio
+import ctypes.util
 import os
 import re
 import shutil
@@ -341,7 +342,13 @@ async def on_ready():
     print(f"Ashuna Music Bot online sebagai {bot.user} | Spotify: {'OK' if SPOTIFY_OK else 'belum dikonfigurasi'}")
     print(f"Slash commands: {len(bot.tree.get_commands())}")
     # Diagnostik audio: tanpa libopus / ffmpeg, bot bisa masuk voice tapi bisu.
-    print(f"[audio-check] opus loaded: {discord.opus.is_loaded()} | ffmpeg: {shutil.which('ffmpeg') or 'TIDAK KETEMU'}")
+    # (is_loaded() saja bisa False padahal library ada — opus baru dimuat saat
+    # Encoder pertama dibuat — jadi paksa muat dulu di sini.)
+    try:
+        discord.opus._load_default()
+    except Exception:
+        pass
+    print(f"[audio-check] opus loaded: {discord.opus.is_loaded()} | opus lib: {ctypes.util.find_library('opus')} | ffmpeg: {shutil.which('ffmpeg') or 'TIDAK KETEMU'}")
 
 
 async def pastikan_voice(interaction: discord.Interaction) -> bool:
