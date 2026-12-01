@@ -118,18 +118,18 @@ async def cari_dengan_timeout(query: str, timeout: int = 45) -> dict | None:
 
 
 async def cari_audio(query: str) -> dict | None:
-    """Cari audio: YouTube dulu, fallback ke SoundCloud kalau YouTube memblokir.
-
-    Fallback hanya untuk pencarian (judul / lagu Spotify), bukan untuk link
-    YouTube langsung — link yang dikasih user jangan diganti lagunya.
+    """Cari info audio (metadata). Pencarian judul: SoundCloud dulu
+    (paling andal dari Railway — YouTube sering tidak menyediakan format
+    dari IP server), baru YouTube. Link YouTube langsung tetap diambil
+    dari YouTube — link yang dikasih user jangan diganti lagunya.
     """
-    info = await cari_dengan_timeout(query)
+    if YOUTUBE_RE.search(query):
+        return await cari_dengan_timeout(query)
+    info = await cari_dengan_timeout(f"scsearch1:{query}")
     if info:
         return info
-    if YOUTUBE_RE.search(query):
-        return None
-    print(f"[audio] YouTube gagal untuk '{query}', coba SoundCloud...")
-    return await cari_dengan_timeout(f"scsearch1:{query}")
+    print(f"[audio] SoundCloud gagal untuk '{query}', coba YouTube...")
+    return await cari_dengan_timeout(query)
 
 
 def _yt_extract(query: str) -> dict | None:
@@ -194,18 +194,18 @@ async def unduh_dengan_timeout(query: str, timeout: int = 120) -> tuple[dict | N
 
 
 async def unduh_audio(query: str) -> tuple[dict | None, str | None]:
-    """Unduh audio: YouTube dulu, fallback ke SoundCloud kalau YouTube gagal.
-
-    Fallback hanya untuk pencarian (judul / lagu Spotify), bukan untuk link
-    YouTube langsung — link yang dikasih user jangan diganti lagunya.
+    """Unduh audio. Pencarian judul: SoundCloud dulu (paling andal dari
+    Railway — YouTube sering tidak menyediakan format dari IP server),
+    baru YouTube. Link YouTube langsung tetap dari YouTube — link yang
+    dikasih user jangan diganti lagunya.
     """
-    info, path = await unduh_dengan_timeout(query)
+    if YOUTUBE_RE.search(query):
+        return await unduh_dengan_timeout(query)
+    info, path = await unduh_dengan_timeout(f"scsearch1:{query}")
     if info and path:
         return info, path
-    if YOUTUBE_RE.search(query):
-        return None, None
-    print(f"[audio] YouTube gagal untuk '{query}', coba SoundCloud...")
-    return await unduh_dengan_timeout(f"scsearch1:{query}")
+    print(f"[audio] SoundCloud gagal untuk '{query}', coba YouTube...")
+    return await unduh_dengan_timeout(query)
 
 
 # ---------- Model lagu & antrean ----------
@@ -385,6 +385,10 @@ async def putar_berikutnya(guild_id: int):
         lagu.artis = info.get("uploader", lagu.artis)
         lagu.url = info.get("webpage_url", lagu.url)
     g.file_saat_ini = path
+    try:
+        print(f"[audio] memutar {path} ({os.path.getsize(path)} bytes)")
+    except OSError:
+        print(f"[audio] memutar {path}")
 
     def setelah_selesai(error):
         if error:
