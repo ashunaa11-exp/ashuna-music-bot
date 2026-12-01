@@ -42,6 +42,7 @@ Di telinga hasilnya sama, dan keterangan lagunya tetap dari Spotify.
 | `/testsuara` | Putar nada beep untuk cek suara |
 | `/leave` | Bot keluar dari voice channel |
 | `/music` | Bantuan |
+| `/help` | Bantuan — daftar semua command yang tersedia (sama seperti `/music`) |
 | `/playlist buat <nama>` | Buat playlist baru dengan nama sendiri (per server) |
 | `/playlist tambah <nama> <judul/link>` | Tambah lagu ke playlist (judul, link YouTube, atau link Spotify) |
 | `/playlist putar <nama>` | Putar semua lagu di playlist |

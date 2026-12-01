@@ -22,6 +22,7 @@
 #   /testsuara - putar nada beep untuk cek suara
 #   /leave  - bot keluar dari voice channel
 #   /music  - bantuan
+#   /help   - bantuan (sama seperti /music)
 #   /playlist buat|tambah|putar|lihat|daftar|hapus|hapuslagu - playlist
 #             dengan nama sendiri (per server, disimpan di playlists.json)
 #
@@ -1278,9 +1279,10 @@ async def leave(interaction: discord.Interaction):
         await interaction.response.send_message("Aku tidak sedang di voice channel~", ephemeral=True)
 
 
-@bot.tree.command(name="music", description="Bantuan Ashuna Music Bot")
-async def music_help(interaction: discord.Interaction):
-    embed = discord.Embed(
+def embed_bantuan() -> discord.Embed:
+    """Embed bantuan — daftar semua command yang tersedia.
+    Dipakai /music dan /help (keduanya menampilkan bantuan yang sama)."""
+    return discord.Embed(
         title="🌙 Ashuna Music Bot — Bantuan",
         description=(
             "Halo~! Aku bisa memutar musik dari **link Spotify**, **link YouTube**, "
@@ -1304,7 +1306,8 @@ async def music_help(interaction: discord.Interaction):
             "🎶 `/playlist tambah <nama> <judul/link>` — Tambah lagu ke playlist\n"
             "🎶 `/playlist putar <nama>` — Putar semua lagu di playlist\n"
             "🎶 `/playlist lihat <nama>` • `/playlist daftar` — Lihat isi / semua playlist\n"
-            "🎶 `/playlist hapus <nama>` • `/playlist hapuslagu <nama> <nomor>` — Hapus\n\n"
+            "🎶 `/playlist hapus <nama>` • `/playlist hapuslagu <nama> <nomor>` — Hapus\n"
+            "❓ `/help` — Bantuan (sama seperti `/music`)\n\n"
             "Catatan: playlist disimpan di server bot, jadi ikut hilang kalau bot di-redeploy. "
             "Link Spotify dibaca infonya dari API Spotify, audionya "
             "diputar lewat Lavalink (seperti Jockie Music) — karena Spotify "
@@ -1312,7 +1315,16 @@ async def music_help(interaction: discord.Interaction):
         ),
         color=discord.Color.pink(),
     )
-    await interaction.response.send_message(embed=embed)
+
+
+@bot.tree.command(name="music", description="Bantuan Ashuna Music Bot")
+async def music_help(interaction: discord.Interaction):
+    await interaction.response.send_message(embed=embed_bantuan())
+
+
+@bot.tree.command(name="help", description="Bantuan — daftar semua command yang tersedia")
+async def help_command(interaction: discord.Interaction):
+    await interaction.response.send_message(embed=embed_bantuan())
 
 
 @bot.tree.command(name="testsuara", description="Putar nada tes (beep) untuk cek suara bot")
