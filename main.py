@@ -32,6 +32,7 @@ import glob
 import os
 import re
 import shutil
+import subprocess
 import traceback
 import uuid
 from dataclasses import dataclass, field
@@ -228,7 +229,7 @@ class MusikGuild:
     antrean: list = field(default_factory=list)
     sedang: Lagu | None = None
     channel_teks: discord.TextChannel | None = None
-    volume: float = 0.5
+    volume: float = 1.0
     sedang_memutar: bool = False
     file_saat_ini: str = ""  # file audio sementara yang sedang diputar
 
@@ -354,6 +355,19 @@ async def ambil_spotify(jenis: str, sid: str, requester_id: int) -> list[Lagu]:
 
 
 # ---------- Pemutar ----------
+def _buat_sumber_audio(path: str, volume: float):
+    """Buat sumber audio dengan jalur yang berbeda dari sebelumnya: ffmpeg
+    meng-encode Opus langsung (48 kHz stereo) dan discord.py meneruskan
+    paket Opus itu apa adanya ke voice channel — tanpa encode ulang lewat
+    opus encoder discord.py. Volume diatur lewat filter volume ffmpeg.
+    """
+    return discord.FFmpegOpusAudio(
+        path,
+        bitrate=128,
+        options=f"-vn -af volume={volume}",
+    )
+
+
 async def putar_berikutnya(guild_id: int):
     g = get_musik(guild_id)
     g.sedang = None
@@ -403,10 +417,7 @@ async def putar_berikutnya(guild_id: int):
         hapus_file_saat_ini(guild_id)
         asyncio.run_coroutine_threadsafe(putar_berikutnya(guild_id), bot.loop)
 
-    source = discord.PCMVolumeTransformer(
-        discord.FFmpegPCMAudio(path, options="-vn"),
-        volume=g.volume,
-    )
+    source = _buat_sumber_audio(path, g.volume)
     try:
         g.voice.play(source, after=setelah_selesai)
     except Exception as e:
@@ -664,9 +675,9 @@ async def volume(interaction: discord.Interaction, level: int):
     g = get_musik(interaction.guild_id)
     level = max(0, min(100, level))
     g.volume = level / 100
-    if g.voice and g.voice.source and isinstance(g.voice.source, discord.PCMVolumeTransformer):
-        g.voice.source.volume = g.volume
-    await interaction.response.send_message(f"🔊 Volume diatur ke {level}%~")
+    # Volume diterapkan lewat filter ffmpeg saat lagu dibuat, jadi berlaku
+    # untuk lagu berikutnya (atau putar ulang lagu yang sedang jalan).
+    await interaction.response.send_message(f"🔊 Volume diatur ke {level}% (berlaku untuk lagu berikutnya)~")
 
 
 @bot.tree.command(name="leave", description="Bot keluar dari voice channel")
@@ -699,6 +710,7 @@ async def music_help(interaction: discord.Interaction):
             "📜 `/queue` — Lihat antrean\n"
             "🎵 `/nowplaying` — Info lagu yang sedang diputar\n"
             "🔊 `/volume <0-100>` — Atur volume\n"
+            "🔔 `/testsuara` — Putar nada beep 5 detik untuk cek suara\n"
             "👋 `/leave` — Keluar dari voice\n\n"
             "Catatan: link Spotify dibaca infonya dari API Spotify, audionya "
             "diputar dari YouTube — karena Spotify tidak mengizinkan bot memutar "
@@ -707,6 +719,58 @@ async def music_help(interaction: discord.Interaction):
         color=discord.Color.pink(),
     )
     await interaction.response.send_message(embed=embed)
+
+
+@bot.tree.command(name="testsuara", description="Putar nada tes (beep 5 detik) untuk cek suara bot")
+async def testsuara(interaction: discord.Interaction):
+    """Nada tes: beep 880 Hz selama 5 detik, dibuat langsung di server
+    dengan ffmpeg — tanpa unduh lagu apa pun. Kalau beep ini terdengar,
+    jalur suara bot (ffmpeg → voice) sudah benar; kalau tidak terdengar,
+    masalahnya ada di transmisi / aplikasi Discord pengguna, bukan di lagu.
+    """
+    if not interaction.user.voice or not interaction.user.voice.channel:
+        await interaction.response.send_message(
+            "Masuk dulu ke voice channel ya, baru aku bisa ikut~ 🎤", ephemeral=True
+        )
+        return
+    await interaction.response.defer()
+    if not await pastikan_voice(interaction):
+        return
+    g = get_musik(interaction.guild_id)
+    if g.voice and (g.voice.is_playing() or g.voice.is_paused()):
+        await interaction.followup.send(
+            "Lagu sedang jalan — /stop dulu, baru /testsuara ya~", ephemeral=True
+        )
+        return
+    tone_path = "/tmp/ashuna-music/nada-tes.wav"
+    try:
+        await asyncio.to_thread(
+            subprocess.run,
+            ["ffmpeg", "-y", "-f", "lavfi", "-i",
+             "sine=frequency=880:duration=5",
+             "-ar", "48000", "-ac", "2", tone_path],
+            check=True, capture_output=True, timeout=30,
+        )
+    except Exception as e:
+        print(f"[testsuara] gagal buat nada: {e}")
+        await interaction.followup.send("⚠️ Gagal membuat nada tes.")
+        return
+
+    def setelah_tone(error):
+        try:
+            os.remove(tone_path)
+        except OSError:
+            pass
+        if error:
+            print(f"[testsuara] error: {error}")
+
+    try:
+        g.voice.play(_buat_sumber_audio(tone_path, 1.0), after=setelah_tone)
+    except Exception as e:
+        print(f"[testsuara] gagal play: {e}")
+        await interaction.followup.send(f"⚠️ Gagal memutar nada tes: `{e}`")
+        return
+    await interaction.followup.send("🔔 Nada tes diputar 5 detik — dengarkan beep-nya!")
 
 
 if __name__ == "__main__":
