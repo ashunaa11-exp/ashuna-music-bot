@@ -145,40 +145,43 @@ def label_sumber(sumber: str) -> str:
 
 def embed_sekarang(track: wavelink.Playable, player: wavelink.Player, guild_id: int) -> discord.Embed:
     info = info_track(track)
-    # Kartu "Sedang Diputar" gaya neo-brutalist (kuning tebal, label kapital,
-    # layout bersih) — sedekat mungkin dengan yang Discord izinkan: embed
-    # hanya bisa punya satu warna garis tepi, judul, deskripsi, field,
-    # thumbnail, dan footer (tidak ada border tebal / bayangan seperti web).
-    embed = discord.Embed(
-        title="▶ SEDANG DIPUTAR",
-        description=(
-            f"**[{info['judul']}]({info['url']})**" if info["url"] else f"**{info['judul']}**"
-        )
-        + f"\n🎤 **{info['artis']}**"
-        + (f"  •  💿 {info['album']}" if info["album"] else ""),
-        color=discord.Color.from_rgb(255, 200, 0),
-    )
-    embed.add_field(
-        name="⏱ DURASI",
-        value="🔴 LIVE" if info["is_stream"] else format_durasi(info["durasi"]),
-        inline=True,
-    )
-    embed.add_field(
-        name="📥 ANTREAN", value=f"{len(player.queue)} lagu menunggu", inline=True
-    )
-    embed.add_field(
-        name="🔊 VOLUME", value=f"{player.volume}%", inline=True
-    )
+    # Kartu "Sedang Diputar" mengikuti template yang diminta pengguna:
+    # judul embed "SEDANG DIPUTAR", lalu di deskripsi ada garis pemisah,
+    # judul lagu, dan pasangan label kapital + nilai (ARTIST / DURASI /
+    # DI PUTAR OLEH / ANTRIAN), ditutup garis pemisah lagi. Tanpa field
+    # terpisah, tanpa VOLUME/SUMBER (tidak ada di template).
+    garis = "────────────────────"
+    baris = [garis]
+    # Judul lagu — klik untuk buka videonya kalau ada URL.
+    if info["url"]:
+        baris.append(f"[{info['judul']}]({info['url']})")
+    else:
+        baris.append(info["judul"])
+    baris.append("")
+    baris.append("ARTIST")
+    baris.append(info["artis"] or "-")
+    baris.append("")
+    baris.append("DURASI")
+    baris.append("LIVE" if info["is_stream"] else format_durasi(info["durasi"]))
     if info["requester_id"]:
-        embed.add_field(
-            name="🙋 DIMINTA OLEH", value=f"<@{info['requester_id']}>", inline=True
-        )
-    embed.add_field(
-        name="📡 SUMBER", value=label_sumber(info["sumber"]), inline=True
+        baris.append("")
+        baris.append("DI PUTAR OLEH")
+        baris.append(f"<@{info['requester_id']}>")
+    baris.append("")
+    baris.append("ANTRIAN")
+    n_antrean = len(player.queue)
+    baris.append(
+        "Tidak ada lagu menunggu" if n_antrean == 0 else f"{n_antrean} lagu menunggu"
+    )
+    baris.append(garis)
+    embed = discord.Embed(
+        title="SEDANG DIPUTAR",
+        description="\n".join(baris),
+        color=discord.Color.from_rgb(255, 200, 0),
     )
     if info["thumbnail"]:
         embed.set_thumbnail(url=info["thumbnail"])
-    embed.set_footer(text="ASHUNA MUSIC ♡ • /queue untuk lihat antrean")
+    embed.set_footer(text="ASHUNA MUSIC • /queue untuk lihat antrean")
     return embed
 
 
@@ -354,6 +357,21 @@ async def on_wavelink_node_ready(payload: wavelink.NodeReadyEventPayload):
     print(f"[lavalink] node siap: {payload.node.identifier} (resumed: {payload.resumed})")
 
 
+async def atur_status_voice(player, teks: str | None):
+    """Tampilkan lagu yang sedang diputar di bawah nama voice channel
+    (mis. '♪ I Don't Love You - My Chemical Romance'), atau hapus
+    statusnya kalau teks None. Bot boleh mengatur ini karena sedang
+    terhubung ke voice channel tersebut; kalau gagal, cukup dicatat
+    di log — pemutaran tetap jalan."""
+    saluran = getattr(player, "channel", None)
+    if not saluran:
+        return
+    try:
+        await saluran.edit(status=teks)
+    except Exception as e:
+        print(f"[status-voice] gagal atur status: {e}")
+
+
 @bot.event
 async def on_wavelink_track_start(payload: wavelink.TrackStartEventPayload):
     """Setiap lagu mulai (termasuk yang lanjut otomatis dari antrean):
@@ -372,6 +390,8 @@ async def on_wavelink_track_start(payload: wavelink.TrackStartEventPayload):
             )
         except Exception as e:
             print(f"[nowplaying] gagal kirim embed: {e}")
+    teks_status = f"♪ {info['judul']} - {info['artis']}" if info["artis"] else f"♪ {info['judul']}"
+    await atur_status_voice(player, teks_status[:500])
 
 
 @bot.event
@@ -388,6 +408,12 @@ async def on_wavelink_track_end(payload: wavelink.TrackEndEventPayload):
                     )
                 except Exception:
                     pass
+    # Lagu terakhir habis dan antrean kosong: hapus status voice channel.
+    # Kalau masih ada lagu berikutnya, statusnya akan ditimpa oleh
+    # on_wavelink_track_start lagu itu.
+    player = payload.player
+    if player and player.guild and len(player.queue) == 0:
+        await atur_status_voice(player, None)
 
 
 @bot.event
@@ -620,6 +646,7 @@ async def stop(interaction: discord.Interaction):
         player.queue.clear()
         if player.playing or player.paused:
             await player.skip()
+        await atur_status_voice(player, None)
     await interaction.response.send_message("⏹️ Musik berhenti & antrean dibersihkan~")
 
 
@@ -697,6 +724,7 @@ async def leave(interaction: discord.Interaction):
     player = get_player(interaction.guild)
     if player and player.connected:
         player.queue.clear()
+        await atur_status_voice(player, None)
         await player.disconnect()
         await interaction.response.send_message("👋 Ashuna keluar dari voice channel~")
     else:
