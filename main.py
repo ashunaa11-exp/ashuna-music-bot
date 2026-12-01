@@ -29,6 +29,7 @@
 import asyncio
 import os
 import re
+import shutil
 import traceback
 from dataclasses import dataclass, field
 
@@ -300,6 +301,13 @@ async def putar_berikutnya(guild_id: int):
     def setelah_selesai(error):
         if error:
             print(f"[player] error: {error}")
+            # Jangan diam-diam: laporkan ke channel teks supaya user tahu
+            # kenapa lagunya tidak bersuara, bukan cuma ke log.
+            if g.channel_teks:
+                asyncio.run_coroutine_threadsafe(
+                    g.channel_teks.send(f"⚠️ Pemutar error: `{error}`"),
+                    bot.loop,
+                )
         asyncio.run_coroutine_threadsafe(putar_berikutnya(guild_id), bot.loop)
 
     source = discord.PCMVolumeTransformer(
@@ -332,6 +340,8 @@ async def on_ready():
     await bot.tree.sync()
     print(f"Ashuna Music Bot online sebagai {bot.user} | Spotify: {'OK' if SPOTIFY_OK else 'belum dikonfigurasi'}")
     print(f"Slash commands: {len(bot.tree.get_commands())}")
+    # Diagnostik audio: tanpa libopus / ffmpeg, bot bisa masuk voice tapi bisu.
+    print(f"[audio-check] opus loaded: {discord.opus.is_loaded()} | ffmpeg: {shutil.which('ffmpeg') or 'TIDAK KETEMU'}")
 
 
 async def pastikan_voice(interaction: discord.Interaction) -> bool:
