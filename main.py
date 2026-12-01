@@ -75,7 +75,35 @@ YDL_OPTS = {
     "default_search": "ytsearch",
     "no_warnings": True,
     "extract_flat": False,
+    # Gagal cepat, jangan gantung: YouTube kadang memblokir IP datacenter
+    # (Railway) dengan bot-check — lebih baik cepat gagal + fallback.
+    "socket_timeout": 15,
+    "retries": 2,
 }
+
+
+async def cari_dengan_timeout(query: str, timeout: int = 45) -> dict | None:
+    """Ekstraksi yt-dlp dengan batas waktu supaya /play tidak gantung."""
+    try:
+        return await asyncio.wait_for(cari_youtube(query), timeout=timeout)
+    except asyncio.TimeoutError:
+        print(f"[yt-dlp] timeout ({timeout} dtk): {query}")
+        return None
+
+
+async def cari_audio(query: str) -> dict | None:
+    """Cari audio: YouTube dulu, fallback ke SoundCloud kalau YouTube memblokir.
+
+    Fallback hanya untuk pencarian (judul / lagu Spotify), bukan untuk link
+    YouTube langsung — link yang dikasih user jangan diganti lagunya.
+    """
+    info = await cari_dengan_timeout(query)
+    if info:
+        return info
+    if YOUTUBE_RE.search(query):
+        return None
+    print(f"[audio] YouTube gagal untuk '{query}', coba SoundCloud...")
+    return await cari_dengan_timeout(f"scsearch1:{query}")
 
 
 def _yt_extract(query: str) -> dict | None:
@@ -245,7 +273,7 @@ async def putar_berikutnya(guild_id: int):
 
     # Cari audio YouTube-nya (untuk lagu Spotify, cari dari judul+artis)
     target = lagu.url if (lagu.sumber == "youtube" and YOUTUBE_RE.search(lagu.url)) else lagu.query
-    info = await cari_youtube(target)
+    info = await cari_audio(target)
     if not info:
         if g.channel_teks:
             await g.channel_teks.send(
@@ -307,17 +335,19 @@ async def on_ready():
 
 async def pastikan_voice(interaction: discord.Interaction) -> bool:
     g = get_musik(interaction.guild_id)
-    if not interaction.user.voice or not interaction.user.voice.channel:
-        await interaction.response.send_message(
-            "Masuk dulu ke voice channel ya, baru aku bisa ikut~ 🎤", ephemeral=True
-        )
-        return False
     channel = interaction.user.voice.channel
     if g.voice and g.voice.is_connected():
         if g.voice.channel.id != channel.id:
             await g.voice.move_to(channel)
     else:
-        g.voice = await channel.connect()
+        try:
+            g.voice = await asyncio.wait_for(channel.connect(), timeout=15)
+        except asyncio.TimeoutError:
+            await interaction.followup.send(
+                "Tidak bisa masuk voice channel (timeout) — coba lagi ya~",
+                ephemeral=True,
+            )
+            return False
     g.channel_teks = interaction.channel
     return True
 
@@ -325,6 +355,14 @@ async def pastikan_voice(interaction: discord.Interaction) -> bool:
 @bot.tree.command(name="play", description="Putar lagu dari link Spotify / YouTube / judul lagu")
 @app_commands.describe(masukan="Link Spotify, link YouTube, atau judul lagu")
 async def play(interaction: discord.Interaction, masukan: str):
+    # Cek voice DULU sebelum defer — kalau user belum join voice, balas
+    # langsung di sini. (Dulu cek ini dilakukan sesudah defer, sehingga
+    # balasannya crash dan /play gantung di "thinking..." selamanya.)
+    if not interaction.user.voice or not interaction.user.voice.channel:
+        await interaction.response.send_message(
+            "Masuk dulu ke voice channel ya, baru aku bisa ikut~ 🎤", ephemeral=True
+        )
+        return
     await interaction.response.defer()
     if not await pastikan_voice(interaction):
         return
@@ -350,9 +388,12 @@ async def play(interaction: discord.Interaction, masukan: str):
             )
             return
     elif YOUTUBE_RE.search(masukan):
-        info = await cari_youtube(masukan)
+        info = await cari_dengan_timeout(masukan)
         if not info:
-            await interaction.followup.send("Link YouTube-nya tidak bisa dibuka~")
+            await interaction.followup.send(
+                "Link YouTube-nya tidak bisa dibuka — mungkin YouTube sedang "
+                "memblokir server bot. Coba lagi sebentar, atau pakai judul lagunya~"
+            )
             return
         lagu_baru = [Lagu(
             judul=info.get("title", "?"),
@@ -365,9 +406,12 @@ async def play(interaction: discord.Interaction, masukan: str):
             sumber="youtube",
         )]
     else:
-        info = await cari_youtube(f"ytsearch1:{masukan}")
+        info = await cari_audio(masukan)
         if not info:
-            await interaction.followup.send(f"Tidak ketemu lagu untuk \"{masukan}\"~")
+            await interaction.followup.send(
+                f"Tidak ketemu audio untuk \"{masukan}\" — YouTube & SoundCloud "
+                "sama-sama tidak merespons. Coba lagi sebentar ya~"
+            )
             return
         lagu_baru = [Lagu(
             judul=info.get("title", masukan),
