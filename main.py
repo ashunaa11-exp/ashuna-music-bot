@@ -255,10 +255,10 @@ def _id_video_youtube(url: str) -> str | None:
     return m.group(1) if m else None
 
 
-async def judul_dari_link_youtube(url: str) -> str | None:
-    """Ambil 'Artis - Judul' video YouTube lewat oEmbed (endpoint publik,
-    tanpa auth), supaya link bisa dicari lewat YouTube Music. Kembalikan
-    None kalau oEmbed gagal."""
+async def oembed_video(url: str) -> dict | None:
+    """Ambil info video YouTube lewat oEmbed (endpoint publik, tanpa auth).
+    Kembalikan {"judul", "artis", "judul_lengkap"} atau None kalau gagal.
+    Judul oEmbed video musik biasanya sudah "Artis - Judul"."""
     try:
         # trust_env=True: pakai proxy dari environment kalau ada (mis. saat
         # dijalankan di sandbox); di Railway tidak ada proxy, jadi langsung.
@@ -271,18 +271,57 @@ async def judul_dari_link_youtube(url: str) -> str | None:
                 if r.status != 200:
                     return None
                 data = await r.json()
-        judul = (data.get("title") or "").strip()
+        judul_lengkap = (data.get("title") or "").strip()
         artis = (data.get("author_name") or "").strip()
-        if not judul:
+        if not judul_lengkap:
             return None
-        # Judul oEmbed video musik biasanya sudah "Artis - Judul", jadi
-        # jangan tambahkan nama artis dua kali.
-        if artis and judul.lower().startswith(artis.lower() + " - "):
-            return judul
-        return f"{artis} - {judul}" if artis else judul
+        judul = judul_lengkap
+        if artis and judul_lengkap.lower().startswith(artis.lower() + " - "):
+            judul = judul_lengkap[len(artis) + 3:].strip()
+        return {"judul": judul or judul_lengkap, "artis": artis,
+                "judul_lengkap": judul_lengkap}
     except Exception as e:
         print(f"[lavalink] oEmbed gagal untuk '{url}': {e}")
         return None
+
+
+async def judul_dari_link_youtube(url: str) -> str | None:
+    """Ambil 'Artis - Judul' video YouTube lewat oEmbed, supaya link bisa
+    dicari lewat YouTube Music. Kembalikan None kalau oEmbed gagal."""
+    info = await oembed_video(url)
+    return info["judul_lengkap"] if info else None
+
+
+async def stream_url_youtube(video_url: str) -> str | None:
+    """Ambil URL stream audio LANGSUNG dari video YouTube lewat yt-dlp.
+    Dipakai supaya link memutar VIDEO YANG PERSIS dari linknya, bukan
+    upload lain dari hasil pencarian. Kembalikan None kalau gagal
+    (mis. YouTube memblokir IP server — saat itu fallback ke cara lama).
+    Dijalankan di thread terpisah supaya tidak memblokir bot."""
+    import subprocess
+    import sys
+
+    def _jalankan():
+        try:
+            # Pakai "python -m yt_dlp" (bukan perintah "yt-dlp") supaya
+            # selalu ketemu modul yang terpasang di environment bot ini.
+            out = subprocess.run(
+                [sys.executable, "-m", "yt_dlp", "--no-playlist",
+                 "--extractor-args", "youtube:player_client=android,ios,tv",
+                 "-f", "bestaudio[ext=m4a]/bestaudio/best",
+                 "-g", video_url],
+                capture_output=True, text=True, timeout=25,
+            )
+            for baris in (out.stdout or "").splitlines():
+                baris = baris.strip()
+                if baris.startswith("http"):
+                    return baris
+            return None
+        except Exception as e:
+            print(f"[yt-dlp] gagal untuk '{video_url}': {e}")
+            return None
+
+    return await asyncio.to_thread(_jalankan)
 
 
 async def cari_track(query: str) -> list[wavelink.Playable]:
@@ -290,14 +329,37 @@ async def cari_track(query: str) -> list[wavelink.Playable]:
     Judul lagu: SoundCloud dulu (paling andal dari Railway), baru
     YouTube Music kalau SoundCloud kosong/gagal.
     Link YouTube langsung gagal di Lavalink (routeFromVideoId: klien
-    video butuh login, TV tidak dipakai untuk memuat info video) —
-    jadi ambil judulnya lewat oEmbed lalu cari lewat YouTube Music
-    (jalur yang berhasil). Kalau video itu ada di hasil pencarian,
-    pakai video yang persis sama dengan linknya."""
+    video butuh login, TV tidak dipakai untuk memuat info video).
+    Jadi untuk link YouTube:
+      1. Coba yt-dlp dulu — ambil stream audio video YANG PERSIS dari
+         link, lalu putar lewat Lavalink (sumber HTTP). Ini yang membuat
+         link memutar video yang benar, bukan upload lain.
+      2. Kalau yt-dlp gagal (mis. YouTube memblokir IP server), fallback
+         ke oEmbed + cari lewat YouTube Music (judulnya dicari, lalu
+         video yang persis dipakai kalau ada di hasil pencarian, kalau
+         tidak pakai hasil teratas)."""
     try:
         if YOUTUBE_RE.search(query):
             vid = _id_video_youtube(query)
-            q = await judul_dari_link_youtube(query)
+            info = await oembed_video(query)
+            # 1. yt-dlp: stream video yang persis dari link.
+            stream = await stream_url_youtube(query)
+            if stream:
+                try:
+                    hasil = await wavelink.Playable.search(stream)
+                    daftar = _ke_daftar(hasil)
+                    if daftar:
+                        t = daftar[0]
+                        if info:
+                            t.extras.judul = info["judul"]
+                            t.extras.artis = info["artis"]
+                        # Kartu tetap menautkan ke video YouTube aslinya.
+                        t.extras.url = query
+                        return [t]
+                except Exception as e:
+                    print(f"[lavalink] stream yt-dlp gagal: {e}")
+            # 2. Fallback: oEmbed + YouTube Music.
+            q = info["judul_lengkap"] if info else None
             if q:
                 try:
                     hasil = await wavelink.Playable.search(
@@ -315,7 +377,7 @@ async def cari_track(query: str) -> list[wavelink.Playable]:
                         return [daftar[0]]
                 except Exception as e:
                     print(f"[lavalink] YouTube Music gagal untuk '{q}': {e}")
-            # Fallback: kirim URL mentah (perilaku lama).
+            # Fallback terakhir: kirim URL mentah (perilaku lama).
             hasil = await wavelink.Playable.search(query)
             return _ke_daftar(hasil)
         if URL_RE.match(query):
