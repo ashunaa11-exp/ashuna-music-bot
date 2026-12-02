@@ -19,9 +19,11 @@
 #   /8d /slowed /bassboost - efek audio (toggle)   /efek - lihat efek aktif
 #   Panel "Sedang Diputar" punya tombol interaktif (3 atas + 4 bawah),
 #   HANYA SIMBOL tanpa teks (bukan emoji): ⇄ Shuffle, ↻ Repeat, ☰ Queue /
-#   ◀◀ Previous, ❚❚ Pause, ▶▶ Next, ■ Stop — biru saat idle, hijau saat
+#   « Previous, ❚❚ Pause, » Next, ■ Stop — biru saat idle, hijau saat
 #   aktif (Repeat saat repeat aktif, Shuffle setelah diklik, ▶ saat dijeda).
 #   Pause/Resume satu tombol toggle (❚❚ saat jalan, ▶ saat dijeda).
+#   Previous/Next memakai guillemet « » (bukan segitiga ◀ ▶) supaya
+#   tidak tampil sebagai emoji di sebagian perangkat.
 #   /leave  - bot keluar dari voice channel
 #   /music  - bantuan
 #   /help   - bantuan (sama seperti /music)
@@ -1202,7 +1204,7 @@ class PanelMusikView(discord.ui.View):
         )
 
     @discord.ui.button(
-        label="◀◀", style=discord.ButtonStyle.primary, row=1
+        label="«", style=discord.ButtonStyle.primary, row=1
     )
     async def tombol_previous(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1231,7 +1233,7 @@ class PanelMusikView(discord.ui.View):
         await player.play(sebelumnya)
         info = info_track(sebelumnya)
         await interaction.response.send_message(
-            f"◀◀ Kembali ke **{info['judul']}** — {info['artis']}~", ephemeral=True
+            f"« Kembali ke **{info['judul']}** — {info['artis']}~", ephemeral=True
         )
 
     @discord.ui.button(
@@ -1265,7 +1267,7 @@ class PanelMusikView(discord.ui.View):
             )
 
     @discord.ui.button(
-        label="▶▶", style=discord.ButtonStyle.primary, row=1
+        label="»", style=discord.ButtonStyle.primary, row=1
     )
     async def tombol_next(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1279,7 +1281,7 @@ class PanelMusikView(discord.ui.View):
         if player.playing or player.paused:
             await player.skip()
             await interaction.response.send_message(
-                "▶▶ Lagu dilewati~", ephemeral=True
+                "» Lagu dilewati~", ephemeral=True
             )
         else:
             await interaction.response.send_message(
@@ -1910,7 +1912,7 @@ def embed_bantuan() -> discord.Embed:
             "🔍 `/cari <judul>` — Cari lagu, lalu pilih dari hasil (judul + artis)\n"
             "🔁 `/autoplay` — Nyalakan/matikan autoplay (lanjut lagu mirip saat antrean habis)\n"
             "🎵 `/lirik [judul]` — Lihat lirik lagu yang sedang diputar / cari lirik\n"
-            "🎛️ Panel *Sedang Diputar* punya tombol simbol saja (tanpa teks): ⇄ Shuffle, ↻ Repeat, ☰ Queue, ◀◀ Previous, ❚❚ Pause, ▶▶ Next, ■ Stop — biru saat idle, hijau saat aktif\n"
+            "🎛️ Panel *Sedang Diputar* punya tombol simbol saja (tanpa teks): ⇄ Shuffle, ↻ Repeat, ☰ Queue, « Previous, ❚❚ Pause, » Next, ■ Stop — biru saat idle, hijau saat aktif\n"
             "👋 `/leave` — Keluar dari voice\n"
             "🎶 `/playlist buat <nama>` — Buat playlist dengan nama sendiri\n"
             "🎶 `/playlist tambah <nama> <judul/link>` — Tambah lagu ke playlist\n"
