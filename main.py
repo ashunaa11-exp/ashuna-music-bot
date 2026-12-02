@@ -404,6 +404,11 @@ def _id_video_youtube(url: str) -> str | None:
     return m.group(1) if m else None
 
 
+def _id_playlist_youtube(url: str) -> str | None:
+    m = re.search(r"[?&]list=([A-Za-z0-9_-]+)", url)
+    return m.group(1) if m else None
+
+
 async def oembed_video(url: str) -> dict | None:
     """Ambil info video YouTube lewat oEmbed (endpoint publik, tanpa auth).
     Kembalikan {"judul", "artis", "judul_lengkap"} atau None kalau gagal.
@@ -482,9 +487,22 @@ async def cari_track(query: str) -> list[wavelink.Playable]:
       1. Muat langsung lewat URL YouTube Music (klien MUSIC yang andal).
       2. yt-dlp: stream audio video yang persis, diputar via HTTP.
       3. oEmbed + cari lewat YouTube Music (video persis dipakai kalau
-         ada di hasil pencarian, kalau tidak pakai hasil teratas)."""
+         ada di hasil pencarian, kalau tidak pakai hasil teratas).
+    Playlist YouTube (URL mengandung list=): dimuat seluruhnya lewat
+    Lavalink (maks. 100 lagu, sesuai README)."""
     try:
         if YOUTUBE_RE.search(query):
+            # Playlist YouTube: muat seluruh playlist lewat Lavalink.
+            if _id_playlist_youtube(query):
+                try:
+                    hasil = await wavelink.Playable.search(query)
+                    daftar = _ke_daftar(hasil)
+                    if daftar:
+                        return daftar
+                except Exception as e:
+                    print(f"[lavalink] playlist YouTube gagal untuk '{query}': {e}")
+                # Gagal muat playlist — lanjut ke logika video tunggal
+                # (kalau URL-nya watch?v=...&list=..., putar videonya saja).
             vid = _id_video_youtube(query)
             info = await oembed_video(query)
             # 1. Muat video yang persis lewat YouTube Music.
@@ -883,7 +901,7 @@ async def on_wavelink_track_exception(payload: wavelink.TrackExceptionEventPaylo
 
 @bot.event
 async def on_wavelink_track_stuck(payload: wavelink.TrackStuckEventPayload):
-    print(f"[lavalink] track stuck: {payload.track.title} (threshold: {payload.threshold_ms}ms)")
+    print(f"[lavalink] track stuck: {payload.track.title} (threshold: {payload.threshold}ms)")
 
 
 async def pastikan_player(interaction: discord.Interaction) -> wavelink.Player | None:
