@@ -27,8 +27,9 @@
 #   /leave  - bot keluar dari voice channel
 #   /music  - bantuan
 #   /help   - bantuan (sama seperti /music)
-#   /musiccard <nama> <lagu> [artis] [untuk] - buat music card JPG (nama +
-#             lagu favorit + foto profil Discord, gaya kartu ID)
+#   /musiccard <nama> <lagu> [artis] [untuk] [spotify] [playlist] - buat
+#             music card JPG (nama + lagu favorit + foto profil Discord,
+#             gaya kartu ID; opsional: QR link Spotify + nama playlist)
 #   /ngomong <teks> - bot ngomong di voice channel (suara wanita, TTS)
 #   /playlist buat|tambah|putar|lihat|daftar|hapus|hapuslagu - playlist
 #             dengan nama sendiri (per server, disimpan di playlists.json)
@@ -2014,7 +2015,7 @@ def embed_bantuan() -> discord.Embed:
             "🎶 `/playlist putar <nama>` — Putar semua lagu di playlist\n"
             "🎶 `/playlist lihat <nama>` • `/playlist daftar` — Lihat isi / semua playlist\n"
             "🎶 `/playlist hapus <nama>` • `/playlist hapuslagu <nama> <nomor>` — Hapus\n"
-            "🎵 `/musiccard <nama> <lagu>` — Buat music card JPG (nama + lagu favorit + foto profil Discord)\n"
+            "🎵 `/musiccard <nama> <lagu> [artis] [untuk] [spotify] [playlist]` — Buat music card JPG (nama + lagu favorit + foto profil Discord; opsional: QR link Spotify + nama playlist)\n"
             "🔊 `/ngomong <teks>` — Bot ngomong di voice channel (suara wanita)\n"
             "❓ `/help` — Bantuan (sama seperti `/music`)\n\n"
             "Catatan: playlist disimpan di server bot, jadi ikut hilang kalau bot di-redeploy. "
@@ -2090,6 +2091,7 @@ def _bagi_baris(draw, teks, bold, ukuran, lebar_maks, maks_baris=2):
     f = _font_kartu(bold, ukuran)
     kata = teks.split()
     baris, kini = [], ""
+    terpotong = False
     for k in kata:
         coba = (kini + " " + k).strip()
         if draw.textlength(coba, font=f) <= lebar_maks:
@@ -2099,9 +2101,18 @@ def _bagi_baris(draw, teks, bold, ukuran, lebar_maks, maks_baris=2):
                 baris.append(kini)
             kini = k
             if len(baris) >= maks_baris:
+                terpotong = True
                 break
     if kini and len(baris) < maks_baris:
         baris.append(kini)
+    if terpotong and baris:
+        # Ada kata yang terpotong karena batas baris — tandai dengan "…".
+        while baris and draw.textlength(baris[-1] + "…", font=f) > lebar_maks:
+            baris[-1] = baris[-1][:-1].rstrip()
+            if not baris[-1]:
+                break
+        if baris:
+            baris[-1] = baris[-1] + "…"
     while baris and draw.textlength(baris[-1], font=f) > lebar_maks:
         baris[-1] = baris[-1][:-4].rstrip() + "…"
         if len(baris[-1]) <= 1:
@@ -2139,7 +2150,7 @@ def _buat_qr(url, ukuran):
     return img.resize((ukuran, ukuran), Image.LANCZOS)
 
 
-def render_music_card(nama, lagu, artis, member, avatar_img):
+def render_music_card(nama, lagu, artis, member, avatar_img, spotify=None, playlist=None):
     """Render kartu musik 1200x750 ala kartu ID; kembalikan bytes JPG."""
     W, H = 1200, 750
     M = WARNA_KARTU["maroon"]
@@ -2228,6 +2239,31 @@ def render_music_card(nama, lagu, artis, member, avatar_img):
             draw.text((890, 622), "MEMBER SINCE", font=_font_kartu(True, 22), fill=WARNA_KARTU["abu"])
             draw.text((890, 648), tgl, font=_font_kartu(False, 28), fill=WARNA_KARTU["ink"])
 
+    # Nama playlist (opsional) — di bawah foto profil.
+    if playlist:
+        draw.text((48, 462), "P L A Y L I S T", font=_font_kartu(True, 22), fill=WARNA_KARTU["abu"])
+        f_pl, baris_pl = _bagi_baris(draw, playlist, True, 36, 306, 2)
+        y_pl = 492
+        for b in baris_pl:
+            draw.text((48, y_pl), b, font=f_pl, fill=WARNA_KARTU["ink"])
+            y_pl += 42
+
+    # QR link Spotify (opsional) — di bawah QR profil Discord, kotak putih sama.
+    if spotify:
+        qr_sp = _buat_qr(spotify, 150)
+        draw.rounded_rectangle(
+            [996, 320, 1152, 476], radius=12, fill=WARNA_KARTU["putih"], outline=M, width=4
+        )
+        kartu.paste(qr_sp, (1002, 326))
+        lbl_sp = "S P O T I F Y"
+        f_sp = _font_kartu(True, 22)
+        draw.text(
+            (1074 - draw.textlength(lbl_sp, font=f_sp) / 2, 486),
+            lbl_sp,
+            font=f_sp,
+            fill=WARNA_KARTU["abu"],
+        )
+
     # Footer.
     kaki = "THIS CARD CONFIRMS THAT THE INDIVIDUAL IS A LISTENER OF ATHENIA"
     f_kaki = _font_kartu(False, 20)
@@ -2249,6 +2285,8 @@ def render_music_card(nama, lagu, artis, member, avatar_img):
     lagu="Judul lagu favorit",
     artis="Artis lagu (opsional)",
     untuk="Buat kartu untuk member lain (opsional)",
+    spotify="Link Spotify (opsional) — tampilkan QR Spotify di kartu",
+    playlist="Nama playlist (opsional) — tampilkan di kartu",
 )
 async def musiccard(
     interaction: discord.Interaction,
@@ -2256,17 +2294,35 @@ async def musiccard(
     lagu: str,
     artis: str | None = None,
     untuk: discord.Member | None = None,
+    spotify: str | None = None,
+    playlist: str | None = None,
 ):
     if not PIL_OK:
         await interaction.response.send_message(
             "⚠️ Fitur music card belum tersedia di server bot ini.", ephemeral=True
         )
         return
+    # Validasi link Spotify (opsional): harus link spotify.com.
+    link_spotify = None
+    if spotify:
+        link_spotify = spotify.strip()
+        if link_spotify and not link_spotify.startswith(("http://", "https://")):
+            link_spotify = "https://" + link_spotify
+        if not link_spotify or "spotify.com" not in link_spotify:
+            await interaction.response.send_message(
+                "⚠️ Link Spotify tidak valid — berikan link Spotify (mis. https://open.spotify.com/track/... atau .../playlist/...).",
+                ephemeral=True,
+            )
+            return
+    nama_playlist = playlist.strip() if playlist else None
     await interaction.response.defer()
     target = untuk or interaction.user
     avatar_img = await _ambil_avatar(target)
     try:
-        jpg = render_music_card(nama, lagu, artis, target, avatar_img)
+        jpg = render_music_card(
+            nama, lagu, artis, target, avatar_img,
+            spotify=link_spotify, playlist=nama_playlist,
+        )
     except Exception as e:
         print(f"[musiccard] gagal render: {e}")
         traceback.print_exc()
@@ -2282,6 +2338,10 @@ async def musiccard(
     keterangan = f"🎵 Music card untuk **{nama}** — lagu favorit: **{lagu}**"
     if artis:
         keterangan += f" ({artis})"
+    if nama_playlist:
+        keterangan += f" • Playlist: **{nama_playlist}**"
+    if link_spotify:
+        keterangan += " • QR Spotify"
     await interaction.followup.send(
         keterangan + "~",
         file=discord.File(io.BytesIO(jpg), filename=nama_file),

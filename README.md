@@ -53,7 +53,7 @@ menolak kalau pemilik app tidak berlangganan Premium, jadi jangan andalkan.
 | `/leave` | Bot keluar dari voice channel |
 | `/music` | Bantuan |
 | `/help` | Bantuan — daftar semua command yang tersedia (sama seperti `/music`) |
-| `/musiccard <nama> <lagu>` | Buat music card JPG ala kartu ID (nama + lagu favorit + foto profil Discord; opsional: artis, member lain) |
+| `/musiccard <nama> <lagu> [artis] [untuk] [spotify] [playlist]` | Buat music card JPG ala kartu ID (nama + lagu favorit + foto profil Discord; opsional: artis, member lain, QR link Spotify, nama playlist) |
 | `/ngomong <teks>` | Bot ngomong di voice channel dengan suara wanita (TTS, maks. 500 karakter) |
 | `/playlist buat <nama>` | Buat playlist baru dengan nama sendiri (per server) |
 | `/playlist tambah <nama> <judul/link>` | Tambah lagu ke playlist (judul, link YouTube, atau link Spotify) |
@@ -67,12 +67,16 @@ Playlist disimpan di `playlists.json` di server bot (maks. 20 playlist per serve
 
 ## Music Card (`/musiccard`)
 
-`/musiccard <nama> <lagu> [artis] [untuk]` membuat kartu musik **JPG** ala kartu
-ID (header maroon "MUSIC CARD", latar krem, foto profil Discord di kiri, nama
-besar maroon, judul lagu favorit, pill NUMBER emas dari ID Discord, dan QR
-profil Discord). Fotonya diambil dari foto profil Discord yang menjalankan
-command (atau member yang disebut di `untuk`). Kartu di-render dengan Pillow
-di server bot; font DejaVu di-install lewat `Dockerfile`.
+`/musiccard <nama> <lagu> [artis] [untuk] [spotify] [playlist]` membuat kartu
+musik **JPG** ala kartu ID (header maroon "MUSIC CARD", latar krem, foto profil
+Discord di kiri, nama besar maroon, judul lagu favorit, pill NUMBER emas dari
+ID Discord, dan QR profil Discord). Fotonya diambil dari foto profil Discord
+yang menjalankan command (atau member yang disebut di `untuk`). Dua fitur
+opsional: `spotify` (link Spotify — ditampilkan sebagai QR "SPOTIFY" di bawah
+QR profil Discord; harus link spotify.com) dan `playlist` (nama playlist —
+ditampilkan di bawah foto profil; nama panjang dipotong maksimal 2 baris
+dengan "…"). Kartu di-render dengan Pillow di server bot; font DejaVu
+di-install lewat `Dockerfile`.
 
 ## Ngomong (`/ngomong`)
 
