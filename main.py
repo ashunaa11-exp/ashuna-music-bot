@@ -17,16 +17,13 @@
 #   /lirik [judul] - lihat lirik lagu yang sedang diputar / cari lirik (LRCLIB)
 #   /volume <0-100> - atur volume (berlaku langsung, juga saat lagu jalan)
 #   /8d /slowed /bassboost - efek audio (toggle)   /efek - lihat efek aktif
-#   Panel "Sedang Diputar" punya tombol interaktif (4 atas + 3 bawah),
-#   HANYA SIMBOL tanpa teks (bukan emoji): baris atas « Previous, ❚❚ Pause,
-#   » Next, ■ Stop; baris bawah ⇄ Shuffle, ↻ Repeat, ☰ Queue — biru saat
-#   idle, hijau saat aktif (Repeat saat repeat aktif, Shuffle setelah
-#   diklik, ▶ saat dijeda). Pause/Resume satu tombol toggle (❚❚ saat jalan,
-#   ▶ saat dijeda). Previous/Next memakai guillemet « » (bukan segitiga
-#   ◀ ▶) supaya tidak tampil sebagai emoji di sebagian perangkat.
-#   Label diberi spasi di kiri-kanan simbol supaya tombol lebih lebar
-#   dan seimbang dengan lebar embed (Discord mengatur lebar tombol dari
-#   isi label; tidak ada cara mengatur lebar piksel secara langsung).
+#   Panel "Sedang Diputar" punya tombol TEKS seperti referensi pengguna
+#   (bot Hadeh): baris atas Previous, Pause, Skip, Stop; baris bawah
+#   Shuffle, Repeat, Queue — biru saat idle, hijau saat aktif (Repeat
+#   saat repeat aktif, Shuffle setelah diklik, Resume saat dijeda).
+#   Pause/Resume satu tombol toggle (Pause saat jalan, Resume saat dijeda).
+#   Stop merah. Lebar tombol mengikuti isi label (Discord mengatur lebar
+#   tombol dari isi label; tidak ada cara mengatur lebar piksel langsung).
 #   /leave  - bot keluar dari voice channel
 #   /music  - bantuan
 #   /help   - bantuan (sama seperti /music)
@@ -297,18 +294,17 @@ def label_sumber(sumber: str) -> str:
 
 
 def _label_sumber_polos(sumber: str) -> str:
-    """Label sumber polos (tanpa emoji) untuk kartu minimal. Sumber di sini
-    adalah ASAL LAGU/LINK-nya (mis. link Spotify -> 'Spotify'), bukan
-    backend audio-nya. TIDAK PERNAH ditulis 'FLAC / Lossless' — audio
-    ATHENIA terkompresi (YouTube Music), bukan FLAC asli."""
+    """Label sumber polos untuk kartu minimal. SEMUA lagu dari link YouTube,
+    pencarian judul, DAN link Spotify sumbernya 'YouTube' (dengan logo ▶️),
+    karena audionya memang diputar lewat YouTube. SoundCloud dan Ngomong
+    tetap ditulis apa adanya (bukan YouTube). TIDAK PERNAH ditulis
+    'FLAC / Lossless' — audio ATHENIA terkompresi, bukan FLAC asli."""
+    if sumber in ("spotify", "youtube", "youtube_music", "search"):
+        return "▶️ YouTube"
     return {
-        "spotify": "Spotify",
-        "youtube": "YouTube",
-        "youtube_music": "YouTube Music",
-        "search": "YouTube Music",
         "soundcloud": "SoundCloud",
         "tts": "Ngomong",
-    }.get(sumber, "YouTube Music")
+    }.get(sumber, "▶️ YouTube")
 
 
 def embed_sekarang(track: wavelink.Playable, player: wavelink.Player, guild_id: int) -> discord.Embed:
@@ -1145,7 +1141,7 @@ class PanelMusikView(discord.ui.View):
         await interaction.followup.send(pesan, ephemeral=True)
 
     @discord.ui.button(
-        label=" ⇄ ", style=discord.ButtonStyle.primary, row=1
+        label="Shuffle", style=discord.ButtonStyle.primary, row=1
     )
     async def tombol_shuffle(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1165,11 +1161,11 @@ class PanelMusikView(discord.ui.View):
         # Shuffle hijau setelah diklik (tanda antrean sudah diacak di panel ini).
         button.style = discord.ButtonStyle.success
         await self._balas(
-            interaction, f"⇄ Antrean diacak~ ({len(player.queue)} lagu)"
+            interaction, f"Antrean diacak~ ({len(player.queue)} lagu)"
         )
 
     @discord.ui.button(
-        label=" ↻ ", style=discord.ButtonStyle.primary, row=1
+        label="Repeat", style=discord.ButtonStyle.primary, row=1
     )
     async def tombol_repeat(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1188,10 +1184,10 @@ class PanelMusikView(discord.ui.View):
             if mode != wavelink.QueueMode.normal
             else discord.ButtonStyle.primary
         )
-        await self._balas(interaction, f"↻ Repeat: **{TEKS_MODE_LOOP[mode]}**")
+        await self._balas(interaction, f"Repeat: **{TEKS_MODE_LOOP[mode]}**")
 
     @discord.ui.button(
-        label=" ☰ ", style=discord.ButtonStyle.primary, row=1
+        label="Queue", style=discord.ButtonStyle.primary, row=1
     )
     async def tombol_queue(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1207,7 +1203,7 @@ class PanelMusikView(discord.ui.View):
         )
 
     @discord.ui.button(
-        label=" « ", style=discord.ButtonStyle.primary, row=0
+        label="Previous", style=discord.ButtonStyle.primary, row=0
     )
     async def tombol_previous(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1236,11 +1232,11 @@ class PanelMusikView(discord.ui.View):
         await player.play(sebelumnya)
         info = info_track(sebelumnya)
         await interaction.response.send_message(
-            f"« Kembali ke **{info['judul']}** — {info['artis']}~", ephemeral=True
+            f"Previous: kembali ke **{info['judul']}** — {info['artis']}~", ephemeral=True
         )
 
     @discord.ui.button(
-        label=" ❚❚ ", style=discord.ButtonStyle.primary, row=0
+        label="Pause", style=discord.ButtonStyle.primary, row=0
     )
     async def tombol_pause_resume(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1255,22 +1251,22 @@ class PanelMusikView(discord.ui.View):
         if player.paused:
             await player.pause(False)
             # Kembali jalan: label Pause, biru.
-            button.label = " ❚❚ "
+            button.label = "Pause"
             button.style = discord.ButtonStyle.primary
-            await self._balas(interaction, "▶ Dilanjutkan~")
+            await self._balas(interaction, "Dilanjutkan (Resume)~")
         elif player.playing:
             await player.pause(True)
             # Dijeda: label Resume, hijau.
-            button.label = " ▶ "
+            button.label = "Resume"
             button.style = discord.ButtonStyle.success
-            await self._balas(interaction, "❚❚ Dijeda~")
+            await self._balas(interaction, "Dijeda (Pause)~")
         else:
             await interaction.response.send_message(
                 "Tidak ada lagu yang sedang diputar~", ephemeral=True
             )
 
     @discord.ui.button(
-        label=" » ", style=discord.ButtonStyle.primary, row=0
+        label="Skip", style=discord.ButtonStyle.primary, row=0
     )
     async def tombol_next(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1284,7 +1280,7 @@ class PanelMusikView(discord.ui.View):
         if player.playing or player.paused:
             await player.skip()
             await interaction.response.send_message(
-                "» Lagu dilewati~", ephemeral=True
+                "Lagu dilewati (Skip)~", ephemeral=True
             )
         else:
             await interaction.response.send_message(
@@ -1292,7 +1288,7 @@ class PanelMusikView(discord.ui.View):
             )
 
     @discord.ui.button(
-        label=" ■ ", style=discord.ButtonStyle.danger, row=0
+        label="Stop", style=discord.ButtonStyle.danger, row=0
     )
     async def tombol_stop(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1321,7 +1317,7 @@ def buat_panel_musik(guild_id: int, player) -> PanelMusikView:
         # dijeda -> label Resume hijau; jalan -> label Pause biru.
         # Repeat hijau saat mode repeat aktif; Shuffle biru di panel baru.
         if player.paused:
-            view.tombol_pause_resume.label = " ▶ "
+            view.tombol_pause_resume.label = "Resume"
             view.tombol_pause_resume.style = discord.ButtonStyle.success
         if player.queue.mode != wavelink.QueueMode.normal:
             view.tombol_repeat.style = discord.ButtonStyle.success
@@ -1915,7 +1911,7 @@ def embed_bantuan() -> discord.Embed:
             "🔍 `/cari <judul>` — Cari lagu, lalu pilih dari hasil (judul + artis)\n"
             "🔁 `/autoplay` — Nyalakan/matikan autoplay (lanjut lagu mirip saat antrean habis)\n"
             "🎵 `/lirik [judul]` — Lihat lirik lagu yang sedang diputar / cari lirik\n"
-            "🎛️ Panel *Sedang Diputar* punya tombol simbol saja (tanpa teks): baris atas « Previous, ❚❚ Pause, » Next, ■ Stop; baris bawah ⇄ Shuffle, ↻ Repeat, ☰ Queue — biru saat idle, hijau saat aktif\n"
+            "🎛️ Panel *Sedang Diputar* punya tombol teks: baris atas Previous, Pause, Skip, Stop; baris bawah Shuffle, Repeat, Queue — biru saat idle, hijau saat aktif\n"
             "👋 `/leave` — Keluar dari voice\n"
             "🎶 `/playlist buat <nama>` — Buat playlist dengan nama sendiri\n"
             "🎶 `/playlist tambah <nama> <judul/link>` — Tambah lagu ke playlist\n"
