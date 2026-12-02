@@ -1,4 +1,4 @@
-# 🌙 Ashuna Music Bot
+# 🌙 ATHENIA
 
 Bot musik Discord: putar lagu dari **link Spotify**, **link YouTube**, atau **judul lagu**.
 Keterangan lagunya selalu tampil di channel — judul, artis, album, durasi, cover,
@@ -131,7 +131,7 @@ mulai. Riwayat direset saat `/stop` atau `/leave`.
 
 1. **Discord bot** (seperti biasa):
    - https://discord.com/developers/applications → New Application → beri nama
-     misal "Ashuna Music" → Bot → Reset Token → salin tokennya
+     misal "ATHENIA" → Bot → Reset Token → salin tokennya
    - Aktifkan intent **Server Members** dan **Message Content**
      (tidak wajib untuk slash command, tapi disarankan)
    - Invite ke server: OAuth2 → URL Generator → scope `bot` +

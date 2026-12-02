@@ -1,4 +1,4 @@
-# Ashuna Music Bot — musik Discord via Lavalink (seperti Jockie Music)
+# ATHENIA — bot musik Discord via Lavalink (seperti Jockie Music)
 #
 # Arsitektur:
 #   Bot (Python: discord.py + wavelink) <-> Lavalink (server audio Java)
@@ -328,7 +328,7 @@ def embed_sekarang(track: wavelink.Playable, player: wavelink.Player, guild_id: 
     )
     if info["thumbnail"]:
         embed.set_thumbnail(url=info["thumbnail"])
-    embed.set_footer(text="ASHUNA MUSIC • /queue untuk lihat antrean")
+    embed.set_footer(text="ATHENIA • /queue untuk lihat antrean")
     return embed
 
 
@@ -372,7 +372,7 @@ def embed_antrean(player) -> discord.Embed:
         description="\n".join(baris),
         color=discord.Color.from_rgb(255, 200, 0),
     )
-    embed.set_footer(text="ASHUNA MUSIC • /queue untuk lihat antrean")
+    embed.set_footer(text="ATHENIA • /queue untuk lihat antrean")
     return embed
 
 
@@ -672,7 +672,7 @@ async def jaga_node():
 @bot.event
 async def on_ready():
     await bot.tree.sync()
-    print(f"Ashuna Music Bot online sebagai {bot.user} | Spotify: {'OK' if SPOTIFY_OK else 'belum dikonfigurasi'}")
+    print(f"ATHENIA online sebagai {bot.user} | Spotify: {'OK' if SPOTIFY_OK else 'belum dikonfigurasi'}")
     print(f"Slash commands: {len(bot.tree.get_commands())}")
     print(f"[lavalink] node: http://{LAVALINK_HOST}:{LAVALINK_PORT}")
     await hubungkan_node()
@@ -1440,7 +1440,7 @@ async def cari(interaction: discord.Interaction, kata: str):
         description="\n".join(baris),
         color=discord.Color.from_rgb(255, 200, 0),
     )
-    embed.set_footer(text="ASHUNA MUSIC • /cari untuk mencari lagu lain")
+    embed.set_footer(text="ATHENIA • /cari untuk mencari lagu lain")
     view = ViewPilihLagu(hasil, interaction.user.id)
     pesan = await interaction.followup.send(embed=embed, view=view)
     view.pesan = pesan
@@ -1595,7 +1595,7 @@ async def leave(interaction: discord.Interaction):
         await atur_status_voice(player, None)
         await player.disconnect()
         reset_panel_musik(interaction.guild_id)
-        await interaction.response.send_message("👋 Ashuna keluar dari voice channel~")
+        await interaction.response.send_message("👋 ATHENIA keluar dari voice channel~")
     else:
         await interaction.response.send_message("Aku tidak sedang di voice channel~", ephemeral=True)
 
@@ -1604,7 +1604,7 @@ def embed_bantuan() -> discord.Embed:
     """Embed bantuan — daftar semua command yang tersedia.
     Dipakai /music dan /help (keduanya menampilkan bantuan yang sama)."""
     return discord.Embed(
-        title="🌙 Ashuna Music Bot — Bantuan",
+        title="🌙 ATHENIA — Bantuan",
         description=(
             "Halo~! Aku bisa memutar musik dari **link Spotify**, **link YouTube**, "
             "atau **judul lagu** langsung. Keterangan lagunya selalu tampil di channel ini ♡\n\n"
@@ -1642,7 +1642,7 @@ def embed_bantuan() -> discord.Embed:
     )
 
 
-@bot.tree.command(name="music", description="Bantuan Ashuna Music Bot")
+@bot.tree.command(name="music", description="Bantuan ATHENIA")
 async def music_help(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed_bantuan())
 
@@ -1766,7 +1766,7 @@ def render_music_card(nama, lagu, artis, member, avatar_img):
     draw.rectangle([0, 0, W, 96], fill=M)
     draw.rectangle([0, 96, W, 102], fill=WARNA_KARTU["emas"])
     draw.text((48, 18), "MUSIC CARD", font=_font_kartu(True, 58), fill=WARNA_KARTU["putih"])
-    sub = "ASHUNA MUSIC"
+    sub = "ATHENIA"
     f_sub = _font_kartu(True, 26)
     draw.text(
         (W - 48 - draw.textlength(sub, font=f_sub), 34),
@@ -1845,7 +1845,7 @@ def render_music_card(nama, lagu, artis, member, avatar_img):
             draw.text((890, 648), tgl, font=_font_kartu(False, 28), fill=WARNA_KARTU["ink"])
 
     # Footer.
-    kaki = "THIS CARD CONFIRMS THAT THE INDIVIDUAL IS A LISTENER OF ASHUNA MUSIC"
+    kaki = "THIS CARD CONFIRMS THAT THE INDIVIDUAL IS A LISTENER OF ATHENIA"
     f_kaki = _font_kartu(False, 20)
     draw.text(
         ((W - draw.textlength(kaki, font=f_kaki)) / 2, 708),
@@ -2016,7 +2016,7 @@ async def _buat_track_tts(teks: str, requester_id: int) -> list:
                     t,
                     requester_id=requester_id,
                     judul=f"🔊 Ngomong: {teks[:60]}",
-                    artis="Ashuna (TTS)",
+                    artis="ATHENIA (TTS)",
                     sumber="tts",
                     is_tts=True,
                 )
@@ -2041,7 +2041,7 @@ async def _buat_track_tts(teks: str, requester_id: int) -> list:
             t,
             requester_id=requester_id,
             judul=f"🔊 Ngomong: {pot[:60]}",
-            artis="Ashuna (TTS)",
+            artis="ATHENIA (TTS)",
             sumber="tts",
             is_tts=True,
         )
@@ -2448,7 +2448,7 @@ async def playlist_lihat(interaction: discord.Interaction, nama: str):
         description="\n".join(baris),
         color=discord.Color.from_rgb(255, 200, 0),
     )
-    embed.set_footer(text="ASHUNA MUSIC • /playlist putar untuk memutar")
+    embed.set_footer(text="ATHENIA • /playlist putar untuk memutar")
     await interaction.response.send_message(embed=embed)
 
 
@@ -2469,7 +2469,7 @@ async def playlist_daftar(interaction: discord.Interaction):
         description="\n".join(baris),
         color=discord.Color.from_rgb(255, 200, 0),
     )
-    embed.set_footer(text="ASHUNA MUSIC • /playlist buat untuk membuat playlist")
+    embed.set_footer(text="ATHENIA • /playlist buat untuk membuat playlist")
     await interaction.response.send_message(embed=embed)
 
 
