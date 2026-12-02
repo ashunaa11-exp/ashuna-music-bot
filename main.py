@@ -1430,24 +1430,24 @@ async def play(interaction: discord.Interaction, masukan: str):
         info = info_track(tracks[0])
         if was_playing:
             embed = discord.Embed(
-                title="➕ Ditambahkan ke Antrean",
+                title="Ditambahkan ke Antrean",
                 description=f"**[{info['judul']}]({info['url']})**" if info["url"] else f"**{info['judul']}**",
                 color=discord.Color.from_rgb(255, 255, 255),
             )
-            embed.add_field(name="🎤 Artis", value=info["artis"], inline=True)
-            embed.add_field(name="⏱️ Durasi", value=format_durasi(info["durasi"]), inline=True)
-            embed.add_field(name="🔢 Posisi antrean", value=f"#{len(player.queue)}", inline=True)
+            embed.add_field(name="Artis", value=info["artis"], inline=True)
+            embed.add_field(name="Durasi", value=format_durasi(info["durasi"]), inline=True)
+            embed.add_field(name="Posisi antrean", value=f"#{len(player.queue)}", inline=True)
             if info["thumbnail"]:
                 embed.set_thumbnail(url=info["thumbnail"])
             await interaction.followup.send(embed=embed)
         else:
             await interaction.followup.send(
-                f"🎵 Memutar **{info['judul']}** — {info['artis']}~"
+                f"Memutar **{info['judul']}** — {info['artis']}~"
             )
     else:
         tambahan = f" ({total - len(tracks)} tidak ketemu)" if total > len(tracks) else ""
         await interaction.followup.send(
-            f"🎵 Menambahkan **{len(tracks)} lagu** ke antrean~{tambahan} "
+            f"Menambahkan **{len(tracks)} lagu** ke antrean~{tambahan} "
             f"({info_track(tracks[0])['judul']} dkk.)"
         )
 
@@ -1518,11 +1518,11 @@ class ViewPilihLagu(discord.ui.View):
         self.stop()
         if was_playing:
             await interaction.followup.send(
-                f"➕ Ditambahkan ke antrean: **{info['judul']}** — {info['artis']}~"
+                f"Ditambahkan ke antrean: **{info['judul']}** — {info['artis']}~"
             )
         else:
             await interaction.followup.send(
-                f"🎵 Memutar **{info['judul']}** — {info['artis']}~"
+                f"Memutar **{info['judul']}** — {info['artis']}~"
             )
 
     async def on_timeout(self):
