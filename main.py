@@ -17,9 +17,10 @@
 #   /lirik [judul] - lihat lirik lagu yang sedang diputar / cari lirik (LRCLIB)
 #   /volume <0-100> - atur volume (berlaku langsung, juga saat lagu jalan)
 #   /8d /slowed /bassboost - efek audio (toggle)   /efek - lihat efek aktif
-#   Panel "Sedang Diputar" punya tombol interaktif (3 atas + 3 bawah):
-#   Previous, Pause, Resume / Next, Loop, Shuffle — simbol teks, biru saat
-#   idle, hijau saat aktif (kecuali Previous/Next yang selalu biru)
+#   Panel "Sedang Diputar" punya tombol interaktif (3 atas + 4 bawah):
+#   Shuffle, Repeat, Queue / Previous, Pause, Next, Stop — simbol teks,
+#   biru saat idle, hijau saat aktif (Repeat saat repeat aktif, Shuffle
+#   setelah diklik, Resume saat dijeda). Pause/Resume satu tombol toggle.
 #   /leave  - bot keluar dari voice channel
 #   /music  - bantuan
 #   /help   - bantuan (sama seperti /music)
@@ -289,70 +290,65 @@ def label_sumber(sumber: str) -> str:
     }.get(sumber, sumber)
 
 
+def _label_sumber_polos(sumber: str) -> str:
+    """Label sumber audio polos (tanpa emoji) untuk kartu minimal.
+    Audio Spotify/YouTube/pencarian semuanya berasal dari YouTube Music;
+    TIDAK PERNAH ditulis 'FLAC / Lossless' — sumbernya terkompresi."""
+    return {
+        "spotify": "YouTube Music",
+        "youtube": "YouTube Music",
+        "youtube_music": "YouTube Music",
+        "search": "YouTube Music",
+        "soundcloud": "SoundCloud",
+        "tts": "Ngomong",
+    }.get(sumber, "YouTube Music")
+
+
 def embed_sekarang(track: wavelink.Playable, player: wavelink.Player, guild_id: int) -> discord.Embed:
     info = info_track(track)
-    # Kartu "Sedang Diputar" mengikuti template yang diminta pengguna:
-    # judul embed "SEDANG DIPUTAR", lalu di deskripsi ada garis pemisah,
-    # judul lagu, dan pasangan label kapital + nilai (ARTIST / DURASI /
-    # DI PUTAR OLEH / ANTRIAN), ditutup garis pemisah lagi. Tanpa field
-    # terpisah, tanpa VOLUME/SUMBER (tidak ada di template).
-    garis = "────────────────────"
-    baris = [garis]
-    # Judul lagu — klik untuk buka videonya kalau ada URL.
+    # Kartu "Sedang Diputar" — tema minimal seperti referensi pengguna:
+    # judul embed "ATHENIA", judul lagu (klik) + artis, "Requested by",
+    # sumber + durasi, thumbnail artwork, footer "Queue: NN • Volume: X%".
+    state = get_state(guild_id)
+    judul_lagu = info["judul"]
+    if info["artis"]:
+        judul_lagu += f" — {info['artis']}"
     if info["url"]:
-        baris.append(f"[{info['judul']}]({info['url']})")
-    else:
-        baris.append(info["judul"])
-    baris.append("")
-    baris.append("ARTIST")
-    baris.append(info["artis"] or "-")
-    baris.append("")
-    baris.append("DURASI")
-    baris.append("LIVE" if info["is_stream"] else format_durasi(info["durasi"]))
+        judul_lagu = f"[{judul_lagu}]({info['url']})"
+    baris = [judul_lagu]
     if info["requester_id"]:
-        baris.append("")
-        baris.append("DI PUTAR OLEH")
-        baris.append(f"<@{info['requester_id']}>")
-    baris.append("")
-    baris.append("ANTRIAN")
-    n_antrean = len(player.queue)
-    baris.append(
-        "Tidak ada lagu menunggu" if n_antrean == 0 else f"{n_antrean} lagu menunggu"
-    )
-    baris.append(garis)
+        baris.append(f"Requested by <@{info['requester_id']}>")
+    dur = "LIVE" if info["is_stream"] else format_durasi(info["durasi"])
+    baris.append(f"{_label_sumber_polos(info['sumber'])} • {dur}")
     embed = discord.Embed(
-        title="SEDANG DIPUTAR",
+        title="ATHENIA",
         description="\n".join(baris),
-        color=discord.Color.from_rgb(255, 200, 0),
+        color=discord.Color.from_rgb(255, 255, 255),
     )
     if info["thumbnail"]:
         embed.set_thumbnail(url=info["thumbnail"])
-    embed.set_footer(text="ATHENIA • /queue untuk lihat antrean")
+    embed.set_footer(text=f"Queue: {len(player.queue):02d} • Volume: {state.volume}%")
     return embed
 
 
-def embed_antrean(player) -> discord.Embed:
-    """Kartu antrean mengikuti gaya template yang sama dengan kartu
-    'Sedang Diputar': judul kapital, garis pemisah, label kapital +
-    nilai, tanpa field terpisah."""
-    garis = "────────────────────"
-    baris = [garis]
+def embed_antrean(player, guild_id: int) -> discord.Embed:
+    """Kartu antrean — tema minimal yang sama dengan kartu 'Sedang Diputar':
+    judul embed 'ATHENIA', lagu yang sedang diputar + daftar berikutnya,
+    footer 'Queue: NN • Volume: X%'."""
+    state = get_state(guild_id)
+    baris = []
     if player and player.current:
         info = info_track(player.current)
-        baris.append("SEDANG DIPUTAR")
+        judul_lagu = info["judul"]
+        if info["artis"]:
+            judul_lagu += f" — {info['artis']}"
         if info["url"]:
-            baris.append(f"[{info['judul']}]({info['url']})")
-        else:
-            baris.append(info["judul"])
-        baris.append("")
-        baris.append("ARTIST")
-        baris.append(info["artis"] or "-")
-        baris.append("")
-        baris.append("DURASI")
-        baris.append("LIVE" if info["is_stream"] else format_durasi(info["durasi"]))
+            judul_lagu = f"[{judul_lagu}]({info['url']})"
+        baris.append("Now Playing")
+        baris.append(judul_lagu)
         baris.append("")
     daftar = list(player.queue)[:10] if player else []
-    baris.append("BERIKUTNYA")
+    baris.append("Up Next")
     if daftar:
         for i, t in enumerate(daftar, start=1):
             info = info_track(t)
@@ -365,13 +361,13 @@ def embed_antrean(player) -> discord.Embed:
             baris.append(f"...dan {len(player.queue) - 10} lagu lagi")
     else:
         baris.append("Tidak ada lagu menunggu")
-    baris.append(garis)
     embed = discord.Embed(
-        title="ANTREAN MUSIK",
+        title="ATHENIA",
         description="\n".join(baris),
-        color=discord.Color.from_rgb(255, 200, 0),
+        color=discord.Color.from_rgb(255, 255, 255),
     )
-    embed.set_footer(text="ATHENIA • /queue untuk lihat antrean")
+    n_antrean = len(player.queue) if player else 0
+    embed.set_footer(text=f"Queue: {n_antrean:02d} • Volume: {state.volume}%")
     return embed
 
 
@@ -1117,7 +1113,9 @@ TEKS_MODE_LOOP = {
 
 
 class PanelMusikView(discord.ui.View):
-    """Tombol interaktif di bawah panel 'Sedang Diputar'."""
+    """Tombol interaktif di bawah kartu 'Sedang Diputar' — susunan mengikuti
+    referensi pengguna: baris atas Shuffle / Repeat / Queue, baris bawah
+    Previous / Pause (toggle) / Next / Stop."""
 
     def __init__(self):
         super().__init__(timeout=None)
@@ -1140,7 +1138,69 @@ class PanelMusikView(discord.ui.View):
         await interaction.followup.send(pesan, ephemeral=True)
 
     @discord.ui.button(
-        label="◀◀ Previous", style=discord.ButtonStyle.primary, row=0
+        label="⇄ Shuffle", style=discord.ButtonStyle.primary, row=0
+    )
+    async def tombol_shuffle(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        player = self._player(interaction)
+        if not player:
+            await interaction.response.send_message(
+                "Aku tidak sedang di voice channel~", ephemeral=True
+            )
+            return
+        if len(player.queue) == 0:
+            await interaction.response.send_message(
+                "Antrean kosong, tidak ada yang diacak~", ephemeral=True
+            )
+            return
+        player.queue.shuffle()
+        # Shuffle hijau setelah diklik (tanda antrean sudah diacak di panel ini).
+        button.style = discord.ButtonStyle.success
+        await self._balas(
+            interaction, f"⇄ Antrean diacak~ ({len(player.queue)} lagu)"
+        )
+
+    @discord.ui.button(
+        label="↻ Repeat", style=discord.ButtonStyle.primary, row=0
+    )
+    async def tombol_repeat(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        player = self._player(interaction)
+        if not player:
+            await interaction.response.send_message(
+                "Aku tidak sedang di voice channel~", ephemeral=True
+            )
+            return
+        player.queue.mode = MODE_LOOP_BERIKUTNYA[player.queue.mode]
+        mode = player.queue.mode
+        # Tandai tombol hijau saat repeat aktif, biru saat mati.
+        button.style = (
+            discord.ButtonStyle.success
+            if mode != wavelink.QueueMode.normal
+            else discord.ButtonStyle.primary
+        )
+        await self._balas(interaction, f"↻ Repeat: **{TEKS_MODE_LOOP[mode]}**")
+
+    @discord.ui.button(
+        label="☰ Queue", style=discord.ButtonStyle.primary, row=0
+    )
+    async def tombol_queue(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ):
+        player = self._player(interaction)
+        if not player:
+            await interaction.response.send_message(
+                "Aku tidak sedang di voice channel~", ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            embed=embed_antrean(player, interaction.guild_id), ephemeral=True
+        )
+
+    @discord.ui.button(
+        label="◀◀ Previous", style=discord.ButtonStyle.primary, row=1
     )
     async def tombol_previous(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1173,38 +1233,12 @@ class PanelMusikView(discord.ui.View):
         )
 
     @discord.ui.button(
-        label="❚❚ Pause", style=discord.ButtonStyle.primary, row=0
+        label="❚❚ Pause", style=discord.ButtonStyle.primary, row=1
     )
-    async def tombol_pause(
+    async def tombol_pause_resume(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ):
-        player = self._player(interaction)
-        if not player:
-            await interaction.response.send_message(
-                "Aku tidak sedang di voice channel~", ephemeral=True
-            )
-            return
-        if player.paused:
-            await interaction.response.send_message(
-                "Lagu sudah dijeda~", ephemeral=True
-            )
-        elif player.playing:
-            await player.pause(True)
-            # Pause hijau (aktif), Resume kembali biru.
-            button.style = discord.ButtonStyle.success
-            self.tombol_resume.style = discord.ButtonStyle.primary
-            await self._balas(interaction, "❚❚ Dijeda~")
-        else:
-            await interaction.response.send_message(
-                "Tidak ada lagu yang sedang diputar~", ephemeral=True
-            )
-
-    @discord.ui.button(
-        label="▶ Resume", style=discord.ButtonStyle.primary, row=0
-    )
-    async def tombol_resume(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ):
+        """Satu tombol toggle: Pause saat lagu jalan, Resume saat dijeda."""
         player = self._player(interaction)
         if not player:
             await interaction.response.send_message(
@@ -1213,14 +1247,16 @@ class PanelMusikView(discord.ui.View):
             return
         if player.paused:
             await player.pause(False)
-            # Resume hijau (aktif), Pause kembali biru.
-            button.style = discord.ButtonStyle.success
-            self.tombol_pause.style = discord.ButtonStyle.primary
+            # Kembali jalan: label Pause, biru.
+            button.label = "❚❚ Pause"
+            button.style = discord.ButtonStyle.primary
             await self._balas(interaction, "▶ Dilanjutkan~")
         elif player.playing:
-            await interaction.response.send_message(
-                "Lagu sedang berjalan~", ephemeral=True
-            )
+            await player.pause(True)
+            # Dijeda: label Resume, hijau.
+            button.label = "▶ Resume"
+            button.style = discord.ButtonStyle.success
+            await self._balas(interaction, "❚❚ Dijeda~")
         else:
             await interaction.response.send_message(
                 "Tidak ada lagu yang sedang diputar~", ephemeral=True
@@ -1249,49 +1285,21 @@ class PanelMusikView(discord.ui.View):
             )
 
     @discord.ui.button(
-        label="↻ Loop", style=discord.ButtonStyle.primary, row=1
+        label="⏹ Stop", style=discord.ButtonStyle.danger, row=1
     )
-    async def tombol_loop(
+    async def tombol_stop(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ):
         player = self._player(interaction)
-        if not player:
-            await interaction.response.send_message(
-                "Aku tidak sedang di voice channel~", ephemeral=True
-            )
-            return
-        player.queue.mode = MODE_LOOP_BERIKUTNYA[player.queue.mode]
-        mode = player.queue.mode
-        # Tandai tombol hijau saat loop aktif, biru saat mati.
-        button.style = (
-            discord.ButtonStyle.success
-            if mode != wavelink.QueueMode.normal
-            else discord.ButtonStyle.primary
-        )
-        await self._balas(interaction, f"↻ Loop: **{TEKS_MODE_LOOP[mode]}**")
-
-    @discord.ui.button(
-        label="⇄ Shuffle", style=discord.ButtonStyle.primary, row=1
-    )
-    async def tombol_shuffle(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ):
-        player = self._player(interaction)
-        if not player:
-            await interaction.response.send_message(
-                "Aku tidak sedang di voice channel~", ephemeral=True
-            )
-            return
-        if len(player.queue) == 0:
-            await interaction.response.send_message(
-                "Antrean kosong, tidak ada yang diacak~", ephemeral=True
-            )
-            return
-        player.queue.shuffle()
-        # Shuffle hijau setelah diklik (tanda antrean sudah diacak di panel ini).
-        button.style = discord.ButtonStyle.success
-        await self._balas(
-            interaction, f"⇄ Antrean diacak~ ({len(player.queue)} lagu)"
+        if player:
+            player.queue.clear()
+            if player.playing or player.paused:
+                get_state(interaction.guild_id).stop_ditekan = True
+                await player.skip()
+            await atur_status_voice(player, None)
+        reset_panel_musik(interaction.guild_id)
+        await interaction.response.send_message(
+            "⏹️ Musik berhenti & antrean dibersihkan~", ephemeral=True
         )
 
 
@@ -1302,14 +1310,14 @@ def buat_panel_musik(guild_id: int, player) -> PanelMusikView:
         state.view_panel.stop()
     view = PanelMusikView()
     if player:
-        # Warna awal mengikuti keadaan saat ini: biru saat idle, hijau saat
-        # aktif. Previous/Next selalu biru; Shuffle biru di panel baru.
+        # Keadaan awal tombol toggle Pause/Resume mengikuti keadaan saat ini:
+        # dijeda -> label Resume hijau; jalan -> label Pause biru.
+        # Repeat hijau saat mode repeat aktif; Shuffle biru di panel baru.
         if player.paused:
-            view.tombol_pause.style = discord.ButtonStyle.success
-        elif player.playing:
-            view.tombol_resume.style = discord.ButtonStyle.success
+            view.tombol_pause_resume.label = "▶ Resume"
+            view.tombol_pause_resume.style = discord.ButtonStyle.success
         if player.queue.mode != wavelink.QueueMode.normal:
-            view.tombol_loop.style = discord.ButtonStyle.success
+            view.tombol_repeat.style = discord.ButtonStyle.success
     state.view_panel = view
     return view
 
@@ -1420,7 +1428,7 @@ async def play(interaction: discord.Interaction, masukan: str):
             embed = discord.Embed(
                 title="➕ Ditambahkan ke Antrean",
                 description=f"**[{info['judul']}]({info['url']})**" if info["url"] else f"**{info['judul']}**",
-                color=discord.Color.blurple(),
+                color=discord.Color.from_rgb(255, 255, 255),
             )
             embed.add_field(name="🎤 Artis", value=info["artis"], inline=True)
             embed.add_field(name="⏱️ Durasi", value=format_durasi(info["durasi"]), inline=True)
@@ -1561,7 +1569,7 @@ async def cari(interaction: discord.Interaction, kata: str):
     embed = discord.Embed(
         title="🔍 CARI LAGU",
         description="\n".join(baris),
-        color=discord.Color.from_rgb(255, 200, 0),
+        color=discord.Color.from_rgb(255, 255, 255),
     )
     embed.set_footer(text="ATHENIA • /cari untuk mencari lagu lain")
     view = ViewPilihLagu(hasil, interaction.user.id)
@@ -1616,7 +1624,7 @@ async def resume(interaction: discord.Interaction):
 @bot.tree.command(name="queue", description="Lihat antrean lagu")
 async def queue(interaction: discord.Interaction):
     player = get_player(interaction.guild)
-    await interaction.response.send_message(embed=embed_antrean(player))
+    await interaction.response.send_message(embed=embed_antrean(player, interaction.guild_id))
 
 
 @bot.tree.command(name="nowplaying", description="Info lagu yang sedang diputar")
@@ -1718,7 +1726,7 @@ class LirikView(discord.ui.View):
         embed = discord.Embed(
             title=f"🎵 Lirik — {judul_tampil}",
             description=self.halaman[self.indeks],
-            color=0xFFC800,
+            color=0xFFFFFF,
         )
         embed.set_footer(
             text=f"ATHENIA • Halaman {self.indeks + 1} dari {len(self.halaman)} • Sumber: LRCLIB"
@@ -1900,7 +1908,7 @@ def embed_bantuan() -> discord.Embed:
             "🔍 `/cari <judul>` — Cari lagu, lalu pilih dari hasil (judul + artis)\n"
             "🔁 `/autoplay` — Nyalakan/matikan autoplay (lanjut lagu mirip saat antrean habis)\n"
             "🎵 `/lirik [judul]` — Lihat lirik lagu yang sedang diputar / cari lirik\n"
-            "🎛️ Panel *Sedang Diputar* punya tombol (3 atas + 3 bawah): ◀◀ Previous, ❚❚ Pause, ▶ Resume, ▶▶ Next, ↻ Loop, ⇄ Shuffle — biru saat idle, hijau saat aktif\n"
+            "🎛️ Panel *Sedang Diputar* punya tombol (3 atas + 4 bawah): ⇄ Shuffle, ↻ Repeat, ☰ Queue, ◀◀ Previous, ❚❚ Pause, ▶▶ Next, ⏹ Stop — biru saat idle, hijau saat aktif\n"
             "👋 `/leave` — Keluar dari voice\n"
             "🎶 `/playlist buat <nama>` — Buat playlist dengan nama sendiri\n"
             "🎶 `/playlist tambah <nama> <judul/link>` — Tambah lagu ke playlist\n"
@@ -1915,7 +1923,7 @@ def embed_bantuan() -> discord.Embed:
             "diputar lewat Lavalink (seperti Jockie Music) — karena Spotify "
             "tidak mengizinkan bot memutar audio langsung dari server mereka."
         ),
-        color=discord.Color.pink(),
+        color=discord.Color.from_rgb(255, 255, 255),
     )
 
 
@@ -2678,7 +2686,7 @@ async def playlist_lihat(interaction: discord.Interaction, nama: str):
     embed = discord.Embed(
         title="PLAYLIST",
         description="\n".join(baris),
-        color=discord.Color.from_rgb(255, 200, 0),
+        color=discord.Color.from_rgb(255, 255, 255),
     )
     embed.set_footer(text="ATHENIA • /playlist putar untuk memutar")
     await interaction.response.send_message(embed=embed)
@@ -2699,7 +2707,7 @@ async def playlist_daftar(interaction: discord.Interaction):
     embed = discord.Embed(
         title="DAFTAR PLAYLIST",
         description="\n".join(baris),
-        color=discord.Color.from_rgb(255, 200, 0),
+        color=discord.Color.from_rgb(255, 255, 255),
     )
     embed.set_footer(text="ATHENIA • /playlist buat untuk membuat playlist")
     await interaction.response.send_message(embed=embed)
