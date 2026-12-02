@@ -17,10 +17,11 @@
 #   /lirik [judul] - lihat lirik lagu yang sedang diputar / cari lirik (LRCLIB)
 #   /volume <0-100> - atur volume (berlaku langsung, juga saat lagu jalan)
 #   /8d /slowed /bassboost - efek audio (toggle)   /efek - lihat efek aktif
-#   Panel "Sedang Diputar" punya tombol interaktif (3 atas + 4 bawah):
-#   Shuffle, Repeat, Queue / Previous, Pause, Next, Stop — simbol teks,
-#   biru saat idle, hijau saat aktif (Repeat saat repeat aktif, Shuffle
-#   setelah diklik, Resume saat dijeda). Pause/Resume satu tombol toggle.
+#   Panel "Sedang Diputar" punya tombol interaktif (3 atas + 4 bawah),
+#   HANYA SIMBOL tanpa teks (bukan emoji): ⇄ Shuffle, ↻ Repeat, ☰ Queue /
+#   ◀◀ Previous, ❚❚ Pause, ▶▶ Next, ■ Stop — biru saat idle, hijau saat
+#   aktif (Repeat saat repeat aktif, Shuffle setelah diklik, ▶ saat dijeda).
+#   Pause/Resume satu tombol toggle (❚❚ saat jalan, ▶ saat dijeda).
 #   /leave  - bot keluar dari voice channel
 #   /music  - bantuan
 #   /help   - bantuan (sama seperti /music)
@@ -1139,7 +1140,7 @@ class PanelMusikView(discord.ui.View):
         await interaction.followup.send(pesan, ephemeral=True)
 
     @discord.ui.button(
-        label="⇄ Shuffle", style=discord.ButtonStyle.primary, row=0
+        label="⇄", style=discord.ButtonStyle.primary, row=0
     )
     async def tombol_shuffle(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1163,7 +1164,7 @@ class PanelMusikView(discord.ui.View):
         )
 
     @discord.ui.button(
-        label="↻ Repeat", style=discord.ButtonStyle.primary, row=0
+        label="↻", style=discord.ButtonStyle.primary, row=0
     )
     async def tombol_repeat(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1185,7 +1186,7 @@ class PanelMusikView(discord.ui.View):
         await self._balas(interaction, f"↻ Repeat: **{TEKS_MODE_LOOP[mode]}**")
 
     @discord.ui.button(
-        label="☰ Queue", style=discord.ButtonStyle.primary, row=0
+        label="☰", style=discord.ButtonStyle.primary, row=0
     )
     async def tombol_queue(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1201,7 +1202,7 @@ class PanelMusikView(discord.ui.View):
         )
 
     @discord.ui.button(
-        label="◀◀ Previous", style=discord.ButtonStyle.primary, row=1
+        label="◀◀", style=discord.ButtonStyle.primary, row=1
     )
     async def tombol_previous(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1234,7 +1235,7 @@ class PanelMusikView(discord.ui.View):
         )
 
     @discord.ui.button(
-        label="❚❚ Pause", style=discord.ButtonStyle.primary, row=1
+        label="❚❚", style=discord.ButtonStyle.primary, row=1
     )
     async def tombol_pause_resume(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1249,13 +1250,13 @@ class PanelMusikView(discord.ui.View):
         if player.paused:
             await player.pause(False)
             # Kembali jalan: label Pause, biru.
-            button.label = "❚❚ Pause"
+            button.label = "❚❚"
             button.style = discord.ButtonStyle.primary
             await self._balas(interaction, "▶ Dilanjutkan~")
         elif player.playing:
             await player.pause(True)
             # Dijeda: label Resume, hijau.
-            button.label = "▶ Resume"
+            button.label = "▶"
             button.style = discord.ButtonStyle.success
             await self._balas(interaction, "❚❚ Dijeda~")
         else:
@@ -1264,7 +1265,7 @@ class PanelMusikView(discord.ui.View):
             )
 
     @discord.ui.button(
-        label="▶▶ Next", style=discord.ButtonStyle.primary, row=1
+        label="▶▶", style=discord.ButtonStyle.primary, row=1
     )
     async def tombol_next(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1286,7 +1287,7 @@ class PanelMusikView(discord.ui.View):
             )
 
     @discord.ui.button(
-        label="⏹ Stop", style=discord.ButtonStyle.danger, row=1
+        label="■", style=discord.ButtonStyle.danger, row=1
     )
     async def tombol_stop(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -1300,7 +1301,7 @@ class PanelMusikView(discord.ui.View):
             await atur_status_voice(player, None)
         reset_panel_musik(interaction.guild_id)
         await interaction.response.send_message(
-            "⏹️ Musik berhenti & antrean dibersihkan~", ephemeral=True
+            "Musik berhenti & antrean dibersihkan~", ephemeral=True
         )
 
 
@@ -1315,7 +1316,7 @@ def buat_panel_musik(guild_id: int, player) -> PanelMusikView:
         # dijeda -> label Resume hijau; jalan -> label Pause biru.
         # Repeat hijau saat mode repeat aktif; Shuffle biru di panel baru.
         if player.paused:
-            view.tombol_pause_resume.label = "▶ Resume"
+            view.tombol_pause_resume.label = "▶"
             view.tombol_pause_resume.style = discord.ButtonStyle.success
         if player.queue.mode != wavelink.QueueMode.normal:
             view.tombol_repeat.style = discord.ButtonStyle.success
@@ -1599,7 +1600,7 @@ async def stop(interaction: discord.Interaction):
             await player.skip()
         await atur_status_voice(player, None)
     reset_panel_musik(interaction.guild_id)
-    await interaction.response.send_message("⏹️ Musik berhenti & antrean dibersihkan~")
+    await interaction.response.send_message("Musik berhenti & antrean dibersihkan~")
 
 
 @bot.tree.command(name="pause", description="Jeda lagu")
@@ -1909,7 +1910,7 @@ def embed_bantuan() -> discord.Embed:
             "🔍 `/cari <judul>` — Cari lagu, lalu pilih dari hasil (judul + artis)\n"
             "🔁 `/autoplay` — Nyalakan/matikan autoplay (lanjut lagu mirip saat antrean habis)\n"
             "🎵 `/lirik [judul]` — Lihat lirik lagu yang sedang diputar / cari lirik\n"
-            "🎛️ Panel *Sedang Diputar* punya tombol (3 atas + 4 bawah): ⇄ Shuffle, ↻ Repeat, ☰ Queue, ◀◀ Previous, ❚❚ Pause, ▶▶ Next, ⏹ Stop — biru saat idle, hijau saat aktif\n"
+            "🎛️ Panel *Sedang Diputar* punya tombol simbol saja (tanpa teks): ⇄ Shuffle, ↻ Repeat, ☰ Queue, ◀◀ Previous, ❚❚ Pause, ▶▶ Next, ■ Stop — biru saat idle, hijau saat aktif\n"
             "👋 `/leave` — Keluar dari voice\n"
             "🎶 `/playlist buat <nama>` — Buat playlist dengan nama sendiri\n"
             "🎶 `/playlist tambah <nama> <judul/link>` — Tambah lagu ke playlist\n"
