@@ -291,12 +291,13 @@ def label_sumber(sumber: str) -> str:
 
 
 def _label_sumber_polos(sumber: str) -> str:
-    """Label sumber audio polos (tanpa emoji) untuk kartu minimal.
-    Audio Spotify/YouTube/pencarian semuanya berasal dari YouTube Music;
-    TIDAK PERNAH ditulis 'FLAC / Lossless' — sumbernya terkompresi."""
+    """Label sumber polos (tanpa emoji) untuk kartu minimal. Sumber di sini
+    adalah ASAL LAGU/LINK-nya (mis. link Spotify -> 'Spotify'), bukan
+    backend audio-nya. TIDAK PERNAH ditulis 'FLAC / Lossless' — audio
+    ATHENIA terkompresi (YouTube Music), bukan FLAC asli."""
     return {
-        "spotify": "YouTube Music",
-        "youtube": "YouTube Music",
+        "spotify": "Spotify",
+        "youtube": "YouTube",
         "youtube_music": "YouTube Music",
         "search": "YouTube Music",
         "soundcloud": "SoundCloud",
