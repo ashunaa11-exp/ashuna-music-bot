@@ -723,6 +723,14 @@ async def on_ready():
     await hubungkan_node()
     if not jaga_node.is_running():
         jaga_node.start()
+    if not _sinkron_stat.is_running():
+        _sinkron_stat.start()
+    # Sinkronisasi awal channel statistik (kalau server sudah punya).
+    for guild in bot.guilds:
+        try:
+            await update_server_stats(guild)
+        except Exception:
+            pass
 
 
 @bot.event
@@ -1678,6 +1686,9 @@ def embed_bantuan() -> discord.Embed:
             "🎵 `/musiccard <nama> <lagu>` — Buat music card JPG (nama + lagu favorit + foto profil Discord)\n"
             "🔊 `/ngomong <teks>` — Bot ngomong di voice channel (suara wanita)\n"
             "📊 `/serverstat` — Statistik server (anggota, channel, boost, dll)\n"
+            "📊 `/serverstats setup` — Buat channel statistik di paling atas (auto-update)\n"
+            "📊 `/serverstats tambah <stat>` • `/serverstats hapus <stat>` — Atur statistik yang ditampilkan\n"
+            "📊 `/serverstats daftar` • `/serverstats off` — Lihat / hapus semua channel statistik\n"
             "❓ `/help` — Bantuan (sama seperti `/music`)\n\n"
             "Catatan: playlist disimpan di server bot, jadi ikut hilang kalau bot di-redeploy. "
             "Link Spotify dibaca infonya dari API Spotify, audionya "
@@ -2611,6 +2622,380 @@ async def playlist_hapuslagu(
     await interaction.response.send_message(
         f"🗑️ **{lagu['judul']}** dihapus dari playlist **{nama_asli}**."
     )
+
+
+# ---------- Server Stats (channel statistik auto-update) ----------
+# Channel voice di kategori "📊 SERVER STATS" paling atas, namanya
+# menampilkan angka (mis. "👥 Members: 2") dan diperbarui otomatis
+# saat member masuk/keluar, channel dibuat/dihapus, role berubah,
+# orang masuk/keluar voice, dan setiap 5 menit (sinkronisasi
+# berkala). Sumber kebenarannya adalah channel itu sendiri — bot
+# menemukannya dari nama kategori dan awalan nama channel — jadi
+# tetap jalan walau file bot hilang saat redeploy. Perlu izin
+# Manage Channels di server.
+NAMA_KATEGORI_STAT = "📊 SERVER STATS"
+
+# stat -> (awalan nama channel, label untuk pesan)
+STAT_DEFS = {
+    "anggota": ("👥 Members: ", "Anggota"),
+    "channel": ("📊 Channels: ", "Channel"),
+    "teks": ("💬 Text Channels: ", "Channel teks"),
+    "voice": ("🔊 Voice Channels: ", "Channel voice"),
+    "role": ("🎭 Roles: ", "Role"),
+    "emoji": ("😀 Emojis: ", "Emoji"),
+    "boost": ("🚀 Boosts: ", "Boost"),
+    "di_voice": ("🎙️ In Voice: ", "Sedang di voice"),
+}
+STAT_DEFAULT = ["anggota", "channel", "role"]
+# Jeda minimal antar ganti nama channel yang sama (batas rate limit Discord).
+STAT_JEDA_DETIK = 60
+_stat_terakhir_diubah: dict[int, float] = {}
+
+
+def _kategori_stat(guild):
+    for kat in guild.categories:
+        if kat.name == NAMA_KATEGORI_STAT:
+            return kat
+    return None
+
+
+def _channel_stat(guild, stat):
+    kat = _kategori_stat(guild)
+    if not kat:
+        return None
+    awalan = STAT_DEFS[stat][0]
+    for ch in kat.channels:
+        if ch.name.startswith(awalan):
+            return ch
+    return None
+
+
+def _hitung_stat(guild, stat):
+    kat = _kategori_stat(guild)
+    id_stat = kat.id if kat else None
+
+    def bukan_stat(ch):
+        return getattr(ch, "category_id", None) != id_stat
+
+    if stat == "anggota":
+        return guild.member_count
+    if stat == "channel":
+        return (
+            sum(1 for c in guild.text_channels if bukan_stat(c))
+            + sum(1 for c in guild.voice_channels if bukan_stat(c))
+            + sum(1 for c in guild.stage_channels if bukan_stat(c))
+            + sum(1 for c in getattr(guild, "forum_channels", []) if bukan_stat(c))
+        )
+    if stat == "teks":
+        return sum(1 for c in guild.text_channels if bukan_stat(c))
+    if stat == "voice":
+        return sum(1 for c in guild.voice_channels if bukan_stat(c))
+    if stat == "role":
+        return len(guild.roles)
+    if stat == "emoji":
+        return len(guild.emojis)
+    if stat == "boost":
+        return guild.premium_subscription_count or 0
+    if stat == "di_voice":
+        return sum(len(c.members) for c in guild.voice_channels if bukan_stat(c))
+    return 0
+
+
+async def update_server_stats(guild):
+    """Perbarui nama semua channel statistik di server ini.
+    Hanya ganti nama kalau angkanya berubah, dan beri jeda antar
+    ganti nama channel yang sama (rate limit Discord)."""
+    kat = _kategori_stat(guild)
+    if not kat:
+        return
+    for stat in list(STAT_DEFS):
+        ch = _channel_stat(guild, stat)
+        if not ch:
+            continue
+        nilai = _hitung_stat(guild, stat)
+        nama_baru = f"{STAT_DEFS[stat][0]}{nilai}"
+        if ch.name == nama_baru:
+            continue
+        kini = time.time()
+        if kini - _stat_terakhir_diubah.get(ch.id, 0) < STAT_JEDA_DETIK:
+            continue
+        try:
+            await ch.edit(name=nama_baru)
+            _stat_terakhir_diubah[ch.id] = time.time()
+        except Exception as e:
+            print(f"[serverstats] gagal update {stat} di {guild.id}: {e}")
+
+
+@tasks.loop(minutes=5)
+async def _sinkron_stat():
+    """Sinkronisasi berkala — memastikan angka tetap benar walau ada
+    event yang terlewat atau rename yang tertahan jeda rate limit."""
+    for guild in bot.guilds:
+        try:
+            await update_server_stats(guild)
+        except Exception as e:
+            print(f"[serverstats] gagal sinkron {guild.id}: {e}")
+
+
+@bot.event
+async def on_member_join(member):
+    await update_server_stats(member.guild)
+
+
+@bot.event
+async def on_member_remove(member):
+    await update_server_stats(member.guild)
+
+
+@bot.event
+async def on_guild_channel_create(channel):
+    await update_server_stats(channel.guild)
+
+
+@bot.event
+async def on_guild_channel_delete(channel):
+    await update_server_stats(channel.guild)
+
+
+@bot.event
+async def on_guild_role_create(role):
+    await update_server_stats(role.guild)
+
+
+@bot.event
+async def on_guild_role_delete(role):
+    await update_server_stats(role.guild)
+
+
+@bot.event
+async def on_guild_update(before, after):
+    await update_server_stats(after)
+
+
+@bot.event
+async def on_voice_state_update(member, before, after):
+    # Hanya kalau benar-benar pindah/masuk/keluar voice (bukan mute/unmute).
+    if before.channel is after.channel:
+        return
+    await update_server_stats(member.guild)
+
+
+serverstats_group = app_commands.Group(
+    name="serverstats", description="Statistik server sebagai channel (auto-update)"
+)
+
+STAT_CHOICES = [
+    app_commands.Choice(name="Anggota (total member)", value="anggota"),
+    app_commands.Choice(name="Channel (total)", value="channel"),
+    app_commands.Choice(name="Channel teks", value="teks"),
+    app_commands.Choice(name="Channel voice", value="voice"),
+    app_commands.Choice(name="Role", value="role"),
+    app_commands.Choice(name="Emoji", value="emoji"),
+    app_commands.Choice(name="Boost", value="boost"),
+    app_commands.Choice(name="Sedang di voice", value="di_voice"),
+]
+
+
+@serverstats_group.command(name="setup", description="Buat channel statistik server (auto-update) di paling atas")
+async def serverstats_setup(interaction: discord.Interaction):
+    guild = interaction.guild
+    if guild is None:
+        await interaction.response.send_message(
+            "Perintah ini hanya bisa dipakai di dalam server~", ephemeral=True
+        )
+        return
+    if not guild.me.guild_permissions.manage_channels:
+        await interaction.response.send_message(
+            "Aku butuh izin **Manage Channels** di server ini untuk membuat channel statistik. "
+            "Minta owner/admin untuk mengaktifkan izin itu di role ATHENIA ya~",
+            ephemeral=True,
+        )
+        return
+    await interaction.response.defer()
+    kat = _kategori_stat(guild)
+    if kat is None:
+        try:
+            kat = await guild.create_category(NAMA_KATEGORI_STAT, position=0)
+        except discord.Forbidden:
+            await interaction.followup.send(
+                "Aku tidak punya izin membuat kategori di server ini~", ephemeral=True
+            )
+            return
+        except Exception as e:
+            await interaction.followup.send(
+                f"Gagal membuat kategori statistik: {e}", ephemeral=True
+            )
+            return
+    dibuat = []
+    for stat in STAT_DEFAULT:
+        if _channel_stat(guild, stat):
+            continue
+        try:
+            ch = await guild.create_voice_channel(
+                f"{STAT_DEFS[stat][0]}{_hitung_stat(guild, stat)}",
+                category=kat,
+                overwrites={guild.default_role: discord.PermissionOverwrite(connect=False)},
+            )
+            dibuat.append(ch.name)
+        except Exception as e:
+            print(f"[serverstats] gagal buat {stat}: {e}")
+    await update_server_stats(guild)
+    if dibuat:
+        await interaction.followup.send(
+            "✅ Channel statistik dibuat di paling atas:\n"
+            + "\n".join(f"• {n}" for n in dibuat)
+            + "\nAngkanya update otomatis saat ada member masuk/keluar, channel/role berubah. "
+            "Tambah stat lain dengan `/serverstats tambah <stat>`~"
+        )
+    else:
+        await interaction.followup.send(
+            "Channel statistik sudah ada semua~ Lihat dengan `/serverstats daftar`."
+        )
+
+
+@serverstats_group.command(name="tambah", description="Tambah satu statistik ke channel statistik")
+@app_commands.describe(stat="Statistik yang mau ditampilkan")
+@app_commands.choices(stat=STAT_CHOICES)
+async def serverstats_tambah(interaction: discord.Interaction, stat: str):
+    guild = interaction.guild
+    if guild is None:
+        await interaction.response.send_message(
+            "Perintah ini hanya bisa dipakai di dalam server~", ephemeral=True
+        )
+        return
+    kat = _kategori_stat(guild)
+    if kat is None:
+        await interaction.response.send_message(
+            "Belum ada channel statistik — jalankan `/serverstats setup` dulu ya~",
+            ephemeral=True,
+        )
+        return
+    if not guild.me.guild_permissions.manage_channels:
+        await interaction.response.send_message(
+            "Aku butuh izin **Manage Channels** di server ini~", ephemeral=True
+        )
+        return
+    ada = _channel_stat(guild, stat)
+    if ada:
+        await interaction.response.send_message(
+            f"Statistik **{STAT_DEFS[stat][1]}** sudah ditampilkan ({ada.name})~",
+            ephemeral=True,
+        )
+        return
+    try:
+        ch = await guild.create_voice_channel(
+            f"{STAT_DEFS[stat][0]}{_hitung_stat(guild, stat)}",
+            category=kat,
+            overwrites={guild.default_role: discord.PermissionOverwrite(connect=False)},
+        )
+    except Exception as e:
+        await interaction.response.send_message(
+            f"Gagal membuat channel statistik: {e}", ephemeral=True
+        )
+        return
+    await interaction.response.send_message(
+        f"✅ Statistik **{STAT_DEFS[stat][1]}** ditambahkan: {ch.name}~"
+    )
+
+
+@serverstats_group.command(name="hapus", description="Hapus satu statistik dari channel statistik")
+@app_commands.describe(stat="Statistik yang mau dihapus")
+@app_commands.choices(stat=STAT_CHOICES)
+async def serverstats_hapus(interaction: discord.Interaction, stat: str):
+    guild = interaction.guild
+    if guild is None:
+        await interaction.response.send_message(
+            "Perintah ini hanya bisa dipakai di dalam server~", ephemeral=True
+        )
+        return
+    ch = _channel_stat(guild, stat)
+    if not ch:
+        await interaction.response.send_message(
+            f"Statistik **{STAT_DEFS[stat][1]}** tidak sedang ditampilkan~",
+            ephemeral=True,
+        )
+        return
+    kat = _kategori_stat(guild)
+    try:
+        await ch.delete()
+    except Exception as e:
+        await interaction.response.send_message(
+            f"Gagal menghapus channel statistik: {e}", ephemeral=True
+        )
+        return
+    # Kalau tidak ada lagi channel statistik, hapus kategorinya juga.
+    if kat is not None and not kat.channels:
+        try:
+            await kat.delete()
+        except Exception:
+            pass
+    await interaction.response.send_message(
+        f"🗑️ Statistik **{STAT_DEFS[stat][1]}** dihapus~"
+    )
+
+
+@serverstats_group.command(name="daftar", description="Lihat statistik apa saja yang sedang ditampilkan")
+async def serverstats_daftar(interaction: discord.Interaction):
+    guild = interaction.guild
+    if guild is None:
+        await interaction.response.send_message(
+            "Perintah ini hanya bisa dipakai di dalam server~", ephemeral=True
+        )
+        return
+    kat = _kategori_stat(guild)
+    if kat is None:
+        await interaction.response.send_message(
+            "Belum ada channel statistik — jalankan `/serverstats setup` dulu ya~",
+            ephemeral=True,
+        )
+        return
+    aktif = []
+    for stat in STAT_DEFS:
+        ch = _channel_stat(guild, stat)
+        if ch:
+            aktif.append(f"• {ch.name}")
+    if not aktif:
+        await interaction.response.send_message(
+            "Belum ada statistik yang ditampilkan~", ephemeral=True
+        )
+        return
+    await interaction.response.send_message(
+        "📊 Statistik yang sedang ditampilkan:\n" + "\n".join(aktif)
+    )
+
+
+@serverstats_group.command(name="off", description="Hapus semua channel statistik server")
+async def serverstats_off(interaction: discord.Interaction):
+    guild = interaction.guild
+    if guild is None:
+        await interaction.response.send_message(
+            "Perintah ini hanya bisa dipakai di dalam server~", ephemeral=True
+        )
+        return
+    kat = _kategori_stat(guild)
+    if kat is None:
+        await interaction.response.send_message(
+            "Tidak ada channel statistik di server ini~", ephemeral=True
+        )
+        return
+    try:
+        for ch in list(kat.channels):
+            try:
+                await ch.delete()
+            except Exception:
+                pass
+        await kat.delete()
+    except Exception as e:
+        await interaction.response.send_message(
+            f"Gagal menghapus channel statistik: {e}", ephemeral=True
+        )
+        return
+    await interaction.response.send_message(
+        "🗑️ Semua channel statistik sudah dihapus~"
+    )
+
+
+bot.tree.add_command(serverstats_group)
 
 
 bot.tree.add_command(playlist_group)
