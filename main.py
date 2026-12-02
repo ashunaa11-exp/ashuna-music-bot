@@ -2,7 +2,7 @@
 #
 # Arsitektur:
 #   Bot (Python: discord.py + wavelink) <-> Lavalink (server audio Java)
-#   Lavalink yang mengambil audio (YouTube / SoundCloud / HTTP), mendecode,
+#   Lavalink yang mengambil audio (YouTube Music / HTTP), mendecode,
 #   dan mengirimkannya ke voice channel. Bot hanya mengirim perintah putar /
 #   skip / pause dan mengelola antrean — jadi jalur audionya sama dengan
 #   bot musik besar seperti Jockie Music.
@@ -284,6 +284,7 @@ def label_sumber(sumber: str) -> str:
     return {
         "spotify": "Spotify 🎧",
         "youtube": "YouTube ▶️",
+        "youtube_music": "YouTube Music 🎵",
         "soundcloud": "SoundCloud ☁️",
         "http": "🔔 Nada tes",
         "tts": "🔊 Ngomong",
@@ -440,73 +441,18 @@ async def judul_dari_link_youtube(url: str) -> str | None:
     return info["judul_lengkap"] if info else None
 
 
-async def stream_url_youtube(video_url: str) -> str | None:
-    """Ambil URL stream audio LANGSUNG dari video YouTube lewat yt-dlp.
-    Dipakai supaya link memutar VIDEO YANG PERSIS dari linknya, bukan
-    upload lain dari hasil pencarian. Kembalikan None kalau gagal
-    (mis. YouTube memblokir IP server — saat itu fallback ke cara lama).
-    Dijalankan di thread terpisah supaya tidak memblokir bot."""
-    import subprocess
-    import sys
-
-    def _jalankan():
-        try:
-            # Pakai "python -m yt_dlp" (bukan perintah "yt-dlp") supaya
-            # selalu ketemu modul yang terpasang di environment bot ini.
-            out = subprocess.run(
-                [sys.executable, "-m", "yt_dlp", "--no-playlist",
-                 "--extractor-args", "youtube:player_client=android,ios,tv",
-                 "-f", "bestaudio[ext=m4a]/bestaudio/best",
-                 "-g", video_url],
-                capture_output=True, text=True, timeout=25,
-            )
-            for baris in (out.stdout or "").splitlines():
-                baris = baris.strip()
-                if baris.startswith("http"):
-                    return baris
-            return None
-        except Exception as e:
-            print(f"[yt-dlp] gagal untuk '{video_url}': {e}")
-            return None
-
-    return await asyncio.to_thread(_jalankan)
-
-
 async def cari_track(query: str) -> list[wavelink.Playable]:
-    """Cari lagu di Lavalink. URL langsung: Lavalink yang resolve.
-    Judul lagu: SoundCloud dulu (paling andal dari Railway), baru
-    YouTube Music kalau SoundCloud kosong/gagal.
-    Link YouTube langsung gagal di Lavalink (routeFromVideoId: klien
-    video butuh login, TV tidak dipakai untuk memuat info video).
-    Jadi untuk link YouTube:
-      1. Coba yt-dlp dulu — ambil stream audio video YANG PERSIS dari
-         link, lalu putar lewat Lavalink (sumber HTTP). Ini yang membuat
-         link memutar video yang benar, bukan upload lain.
-      2. Kalau yt-dlp gagal (mis. YouTube memblokir IP server), fallback
-         ke oEmbed + cari lewat YouTube Music (judulnya dicari, lalu
-         video yang persis dipakai kalau ada di hasil pencarian, kalau
-         tidak pakai hasil teratas)."""
+    """Cari lagu di Lavalink. Sumber utama sekarang YouTube Music.
+    Judul lagu: dicari langsung lewat YouTube Music (SoundCloud di
+    Lavalink sedang rusak — "Did not detect any supported formats").
+    Link YouTube: diambil judulnya lewat oEmbed, lalu dicari di
+    YouTube Music (video yang persis dipakai kalau ada di hasil
+    pencarian, kalau tidak pakai hasil teratas)."""
     try:
         if YOUTUBE_RE.search(query):
             vid = _id_video_youtube(query)
             info = await oembed_video(query)
-            # 1. yt-dlp: stream video yang persis dari link.
-            stream = await stream_url_youtube(query)
-            if stream:
-                try:
-                    hasil = await wavelink.Playable.search(stream)
-                    daftar = _ke_daftar(hasil)
-                    if daftar:
-                        t = daftar[0]
-                        if info:
-                            t.extras.judul = info["judul"]
-                            t.extras.artis = info["artis"]
-                        # Kartu tetap menautkan ke video YouTube aslinya.
-                        t.extras.url = query
-                        return [t]
-                except Exception as e:
-                    print(f"[lavalink] stream yt-dlp gagal: {e}")
-            # 2. Fallback: oEmbed + YouTube Music.
+            # oEmbed + YouTube Music.
             q = info["judul_lengkap"] if info else None
             if q:
                 try:
@@ -531,15 +477,7 @@ async def cari_track(query: str) -> list[wavelink.Playable]:
         if URL_RE.match(query):
             hasil = await wavelink.Playable.search(query)
         else:
-            try:
-                hasil = await wavelink.Playable.search(
-                    query, source=wavelink.TrackSource.SoundCloud
-                )
-                if hasil:
-                    return _ke_daftar(hasil)
-            except Exception as e:
-                print(f"[lavalink] SoundCloud gagal untuk '{query}': {e}")
-            print(f"[lavalink] SoundCloud kosong untuk '{query}', coba YouTube Music...")
+            # Sumber utama: YouTube Music.
             hasil = await wavelink.Playable.search(
                 query, source=wavelink.TrackSource.YouTubeMusic
             )
@@ -853,7 +791,7 @@ async def _autoplay_lanjut(
     isi_extras(
         pilihan,
         requester_id=info_terakhir.get("requester_id") or 0,
-        sumber="search",
+        sumber="youtube_music",
     )
     state.autoplay_riwayat.append(info_p["url"] or pilihan.uri or "")
     state.autoplay_riwayat = state.autoplay_riwayat[-20:]
@@ -1265,7 +1203,7 @@ async def play(interaction: discord.Interaction, masukan: str):
             return
         daftar = daftar[:100]
         sumber_link = (
-            "youtube" if YOUTUBE_RE.search(masukan)
+            "youtube_music" if YOUTUBE_RE.search(masukan)
             else ("soundcloud" if "soundcloud.com" in masukan else "search")
         )
         for t in daftar:
@@ -1276,12 +1214,12 @@ async def play(interaction: discord.Interaction, masukan: str):
         daftar = await cari_track(masukan)
         if not daftar:
             await interaction.followup.send(
-                f"Tidak ketemu audio untuk \"{masukan}\" — SoundCloud & YouTube "
-                "sama-sama tidak merespons. Coba lagi sebentar ya~"
+                f"Tidak ketemu audio untuk \"{masukan}\" di YouTube Music. "
+                "Coba lagi sebentar ya~"
             )
             return
         t = daftar[0]
-        isi_extras(t, requester_id=requester_id, sumber="search")
+        isi_extras(t, requester_id=requester_id, sumber="youtube_music")
         tracks = [t]
         total = 1
 
@@ -1365,7 +1303,7 @@ class ViewPilihLagu(discord.ui.View):
         player = await pastikan_player(interaction)
         if not player:
             return
-        isi_extras(track, requester_id=self.requester_id, sumber="search")
+        isi_extras(track, requester_id=self.requester_id, sumber="youtube_music")
         was_playing = player.playing or player.paused
         player.queue.put(track)
         if not was_playing:
@@ -1420,8 +1358,8 @@ async def cari(interaction: discord.Interaction, kata: str):
     daftar = await cari_track(kata)
     if not daftar:
         await interaction.followup.send(
-            f"Tidak ketemu audio untuk \"{kata}\" — SoundCloud & YouTube "
-            "sama-sama tidak merespons. Coba lagi sebentar ya~"
+            f"Tidak ketemu audio untuk \"{kata}\" di YouTube Music. "
+            "Coba lagi sebentar ya~"
         )
         return
     hasil = daftar[:5]

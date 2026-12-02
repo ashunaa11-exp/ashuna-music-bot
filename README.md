@@ -15,7 +15,7 @@ Ini jalur audio yang sama dengan bot musik besar seperti Jockie Music:
 lebih stabil, dan bot tidak perlu FFmpeg / encode Opus sendiri.
 
 ```
-Discord <-> Bot (main.py, wavelink) <-> Lavalink (Java, port 2333) <-> YouTube / SoundCloud
+Discord <-> Bot (main.py, wavelink) <-> Lavalink (Java, port 2333) <-> YouTube Music
 ```
 
 ## Cara kerja Spotify
@@ -23,7 +23,7 @@ Discord <-> Bot (main.py, wavelink) <-> Lavalink (Java, port 2333) <-> YouTube /
 Spotify tidak mengizinkan bot memutar audio langsung dari server mereka.
 Jadi bot memakai **API Spotify (gratis)** untuk membaca info lagu dari link
 (judul, artis, album, cover), lalu Lavalink memutar audio yang cocok
-(SoundCloud dulu, lalu YouTube Music).
+dari YouTube Music.
 Di telinga hasilnya sama, dan keterangan lagunya tetap dari Spotify.
 
 ## Command
@@ -97,7 +97,7 @@ status voice channel.
 - Link **track Spotify** — 1 lagu
 - Link **playlist / album Spotify** — semua lagunya masuk antrean (maks. 100)
 - Link **video YouTube** atau **playlist YouTube** (maks. 100)
-- **Judul lagu** — dicari di SoundCloud dulu, lalu YouTube Music
+- **Judul lagu** — dicari di YouTube Music
 
 `/cari <judul>` menampilkan 5 hasil pencarian (judul + artis + durasi) dengan
 menu pilih — berguna kalau `/play` sering memutar lagu yang salah (mis. judul
