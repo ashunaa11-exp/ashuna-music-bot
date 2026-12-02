@@ -22,6 +22,9 @@
 #   /leave  - bot keluar dari voice channel
 #   /music  - bantuan
 #   /help   - bantuan (sama seperti /music)
+#   /musiccard <nama> <lagu> [artis] [untuk] - buat music card JPG (nama +
+#             lagu favorit + foto profil Discord, gaya kartu ID)
+#   /ngomong <teks> - bot ngomong di voice channel (suara wanita, TTS)
 #   /playlist buat|tambah|putar|lihat|daftar|hapus|hapuslagu - playlist
 #             dengan nama sendiri (per server, disimpan di playlists.json)
 #
@@ -39,6 +42,7 @@
 # menolak kalau pemilik app tidak berlangganan Premium, jadi jangan andalkan.
 
 import asyncio
+import io
 import json
 import os
 import random
@@ -46,15 +50,36 @@ import re
 import time
 import traceback
 import urllib.parse
+import uuid
 from dataclasses import dataclass, field
 
 import aiohttp
 import discord
 import wavelink
+from aiohttp import web
 from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
+# edge-tts dipakai /ngomong (suara wanita GadisNeural, lebih natural).
+# Di-import defensif supaya bot tetap jalan kalau dependensinya belum ada
+# (saat itu /ngomong fallback ke Google Translate TTS).
+try:
+    import edge_tts
+
+    EDGE_TTS_OK = True
+except Exception:
+    EDGE_TTS_OK = False
+
+# Pillow + qrcode dipakai /musiccard (render kartu JPG ala kartu ID).
+# Di-import defensif supaya bot tetap jalan kalau dependensinya belum ada.
+try:
+    import qrcode
+    from PIL import Image, ImageDraw, ImageFont
+
+    PIL_OK = True
+except Exception:
+    PIL_OK = False
 
 load_dotenv()
 
@@ -104,6 +129,10 @@ class GuildState:
     lagu_saat_ini: wavelink.Playable | None = None
     # View tombol panel "Sedang Diputar" yang sedang aktif (hanya yang terbaru).
     view_panel: discord.ui.View | None = None
+    # /ngomong: True kalau bot join voice khusus untuk TTS (tidak ada musik).
+    tts_saja: bool = False
+    # True sejak potongan TTS pertama mulai diputar (untuk auto-leave).
+    tts_dimainkan: bool = False
     # /autoplay: True kalau bot lanjut memutar lagu mirip saat antrean habis.
     autoplay: bool = False
     # URI lagu yang sudah diputar lewat autoplay (anti pengulangan).
@@ -243,6 +272,7 @@ def info_track(track: wavelink.Playable) -> dict:
         "url": getattr(ex, "url", None) or track.uri or "",
         "sumber": sumber,
         "requester_id": getattr(ex, "requester_id", 0),
+        "is_tts": getattr(ex, "is_tts", False),
         "durasi": (track.length // 1000) if track.length else 0,
         "is_stream": track.is_stream,
     }
@@ -254,6 +284,7 @@ def label_sumber(sumber: str) -> str:
         "youtube": "YouTube ▶️",
         "youtube_music": "YouTube Music 🎵",
         "soundcloud": "SoundCloud ☁️",
+        "tts": "🔊 Ngomong",
     }.get(sumber, sumber)
 
 
@@ -344,7 +375,8 @@ def embed_antrean(player) -> discord.Embed:
 
 
 def isi_extras(track: wavelink.Playable, *, requester_id: int, judul=None, artis=None,
-               album=None, thumbnail=None, sumber="search", url=None):
+               album=None, thumbnail=None, sumber="search", url=None,
+               is_tts=False):
     """Simpan info tambahan di track (ikut terkirim ke Lavalink sebagai
     userData, jadi tetap ada saat lagu mulai diputar)."""
     track.extras.requester_id = requester_id
@@ -359,6 +391,7 @@ def isi_extras(track: wavelink.Playable, *, requester_id: int, judul=None, artis
     track.extras.sumber = sumber
     if url:
         track.extras.url = url
+    track.extras.is_tts = is_tts
 
 
 # ---------- Pencarian di Lavalink ----------
@@ -724,6 +757,16 @@ intents.voice_states = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
 
+async def setup_hook():
+    # Sekali saat bot start: server HTTP file TTS + bersih-bersih berkala.
+    asyncio.create_task(_jalankan_server_tts())
+    if not _bersihkan_tts.is_running():
+        _bersihkan_tts.start()
+
+
+bot.setup_hook = setup_hook
+
+
 async def hubungkan_node() -> bool:
     """Hubungkan bot ke server Lavalink (sekali saja; wavelink akan
     mencoba ulang sendiri kalau node sempat putus)."""
@@ -791,6 +834,12 @@ async def on_wavelink_track_start(payload: wavelink.TrackStartEventPayload):
         return
     info = info_track(payload.track)
     state = get_state(player.guild.id)
+    if info["is_tts"]:
+        # Potongan TTS /ngomong: tidak ada embed, riwayat, atau status voice.
+        state.tts_dimainkan = True
+        return
+    # Lagu beneran mulai — bot tidak lagi "join khusus TTS".
+    state.tts_saja = False
     # Riwayat untuk tombol Previous: simpan lagu sebelumnya (maks. 50).
     # Lagu yang sama yang diputar ulang (mode loop) tidak dicatat dua kali.
     if state.lagu_saat_ini is not None and state.lagu_saat_ini is not payload.track:
@@ -816,7 +865,8 @@ async def on_wavelink_track_end(payload: wavelink.TrackEndEventPayload):
         player = payload.player
         if player and player.guild:
             state = get_state(player.guild.id)
-            if state.channel_teks:
+            # Potongan TTS yang gagal cukup dicatat di log (judulnya URL).
+            if not info_track(payload.track)["is_tts"] and state.channel_teks:
                 try:
                     await state.channel_teks.send(
                         f"⚠️ **{payload.track.title}** gagal dimuat — dilewati ya."
@@ -826,6 +876,13 @@ async def on_wavelink_track_end(payload: wavelink.TrackEndEventPayload):
     # Lagu terakhir habis dan antrean kosong: hapus status voice channel.
     # Kalau masih ada lagu berikutnya, statusnya akan ditimpa oleh
     # on_wavelink_track_start lagu itu.
+    # Hapus file TTS lokal yang sudah selesai diputar.
+    try:
+        berkas = getattr(payload.track.extras, "tts_file", None)
+        if berkas:
+            _hapus_file_tts(berkas)
+    except Exception:
+        pass
     player = payload.player
     if player and player.guild and len(player.queue) == 0:
         await atur_status_voice(player, None)
@@ -843,13 +900,14 @@ async def on_wavelink_track_end(payload: wavelink.TrackEndEventPayload):
         state = get_state(player.guild.id)
         if state.autoplay:
             info = info_track(payload.track)
-            if state.stop_ditekan:
-                # /stop yang menyebabkan track berhenti — jangan autoplay.
-                state.stop_ditekan = False
-            else:
-                asyncio.create_task(
-                    _autoplay_lanjut(player, player.guild.id, info)
-                )
+            if not info["is_tts"]:
+                if state.stop_ditekan:
+                    # /stop yang menyebabkan track berhenti — jangan autoplay.
+                    state.stop_ditekan = False
+                else:
+                    asyncio.create_task(
+                        _autoplay_lanjut(player, player.guild.id, info)
+                    )
 
 
 async def _autoplay_lanjut(
@@ -1693,6 +1751,8 @@ def embed_bantuan() -> discord.Embed:
             "🎶 `/playlist putar <nama>` — Putar semua lagu di playlist\n"
             "🎶 `/playlist lihat <nama>` • `/playlist daftar` — Lihat isi / semua playlist\n"
             "🎶 `/playlist hapus <nama>` • `/playlist hapuslagu <nama> <nomor>` — Hapus\n"
+            "🎵 `/musiccard <nama> <lagu>` — Buat music card JPG (nama + lagu favorit + foto profil Discord)\n"
+            "🔊 `/ngomong <teks>` — Bot ngomong di voice channel (suara wanita)\n"
             "❓ `/help` — Bantuan (sama seperti `/music`)\n\n"
             "Catatan: playlist disimpan di server bot, jadi ikut hilang kalau bot di-redeploy. "
             "Link Spotify dibaca infonya dari API Spotify, audionya "
@@ -1711,6 +1771,540 @@ async def music_help(interaction: discord.Interaction):
 @bot.tree.command(name="help", description="Bantuan — daftar semua command yang tersedia")
 async def help_command(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed_bantuan())
+
+
+# ---------- Music card (JPG ala kartu ID) ----------
+# Gaya kartu referensi: header maroon, latar krem, foto kiri, nama besar
+# maroon, label kecil, pill NUMBER emas, QR profil Discord, footer kecil.
+# Foto diambil dari foto profil Discord member yang dibuatkan kartunya.
+WARNA_KARTU = {
+    "maroon": (122, 30, 30),
+    "emas": (217, 164, 65),
+    "krem": (246, 240, 221),
+    "ink": (17, 17, 17),
+    "abu": (90, 82, 70),
+    "putih": (255, 255, 255),
+}
+FONT_BOLD_CANDIDATES = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+]
+FONT_BIASA_CANDIDATES = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+]
+
+
+def _font_kartu(bold: bool, size: int):
+    """Font DejaVu (di-install di container via Dockerfile);
+    fallback ke font default Pillow kalau tidak ketemu."""
+    for path in FONT_BOLD_CANDIDATES if bold else FONT_BIASA_CANDIDATES:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _pasang_teks(draw, teks, bold, ukuran_awal, ukuran_min, lebar_maks):
+    """Kecilkan font sampai teks muat dalam lebar_maks; kembalikan font."""
+    ukuran = ukuran_awal
+    while ukuran > ukuran_min:
+        f = _font_kartu(bold, ukuran)
+        if draw.textlength(teks, font=f) <= lebar_maks:
+            return f
+        ukuran -= 4
+    return _font_kartu(bold, ukuran_min)
+
+
+def _bagi_baris(draw, teks, bold, ukuran, lebar_maks, maks_baris=2):
+    """Bagi teks jadi beberapa baris (per kata), maksimal maks_baris baris.
+    Baris terakhir dipotong dengan '…' kalau masih kepanjangan."""
+    f = _font_kartu(bold, ukuran)
+    kata = teks.split()
+    baris, kini = [], ""
+    for k in kata:
+        coba = (kini + " " + k).strip()
+        if draw.textlength(coba, font=f) <= lebar_maks:
+            kini = coba
+        else:
+            if kini:
+                baris.append(kini)
+            kini = k
+            if len(baris) >= maks_baris:
+                break
+    if kini and len(baris) < maks_baris:
+        baris.append(kini)
+    while baris and draw.textlength(baris[-1], font=f) > lebar_maks:
+        baris[-1] = baris[-1][:-4].rstrip() + "…"
+        if len(baris[-1]) <= 1:
+            break
+    return f, baris
+
+
+def _sudut_bulat(img, radius):
+    """Beri sudut membulat pada gambar RGBA."""
+    mask = Image.new("L", img.size, 0)
+    d = ImageDraw.Draw(mask)
+    d.rounded_rectangle(
+        [0, 0, img.size[0] - 1, img.size[1] - 1], radius=radius, fill=255
+    )
+    img.putalpha(mask)
+    return img
+
+
+async def _ambil_avatar(member):
+    """Unduh foto profil Discord member (512px, PNG);
+    fallback kotak maroon kalau gagal."""
+    try:
+        data = await member.display_avatar.with_format("png").with_size(512).read()
+        return Image.open(io.BytesIO(data)).convert("RGB")
+    except Exception as e:
+        print(f"[musiccard] gagal unduh avatar: {e}")
+        return Image.new("RGB", (512, 512), WARNA_KARTU["maroon"])
+
+
+def _buat_qr(url, ukuran):
+    qr = qrcode.QRCode(border=1)
+    qr.add_data(url)
+    qr.make()
+    img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
+    return img.resize((ukuran, ukuran), Image.LANCZOS)
+
+
+def render_music_card(nama, lagu, artis, member, avatar_img):
+    """Render kartu musik 1200x750 ala kartu ID; kembalikan bytes JPG."""
+    W, H = 1200, 750
+    M = WARNA_KARTU["maroon"]
+    kartu = Image.new("RGB", (W, H), WARNA_KARTU["krem"])
+    draw = ImageDraw.Draw(kartu)
+
+    # Header maroon + garis emas.
+    draw.rectangle([0, 0, W, 96], fill=M)
+    draw.rectangle([0, 96, W, 102], fill=WARNA_KARTU["emas"])
+    draw.text((48, 18), "MUSIC CARD", font=_font_kartu(True, 58), fill=WARNA_KARTU["putih"])
+    sub = "ATHENIA"
+    f_sub = _font_kartu(True, 26)
+    draw.text(
+        (W - 48 - draw.textlength(sub, font=f_sub), 34),
+        sub,
+        font=f_sub,
+        fill=WARNA_KARTU["putih"],
+    )
+
+    # Foto profil (kiri, sudut membulat + border maroon).
+    foto = avatar_img.copy()
+    sisi = min(foto.size)
+    kiri, atas = (foto.size[0] - sisi) // 2, (foto.size[1] - sisi) // 2
+    foto = foto.crop((kiri, atas, kiri + sisi, atas + sisi)).resize(
+        (300, 300), Image.LANCZOS
+    )
+    foto = _sudut_bulat(foto.convert("RGBA"), 18)
+    bingkai = Image.new("RGBA", (312, 312), (0, 0, 0, 0))
+    ImageDraw.Draw(bingkai).rounded_rectangle(
+        [0, 0, 311, 311], radius=22, fill=M + (255,)
+    )
+    kartu.paste(bingkai, (42, 134), bingkai)
+    kartu.paste(foto, (48, 140), foto)
+
+    # QR profil Discord (kanan atas).
+    qr = _buat_qr(f"https://discord.com/users/{member.id}", 150)
+    draw.rounded_rectangle(
+        [996, 134, 1152, 290], radius=12, fill=WARNA_KARTU["putih"], outline=M, width=4
+    )
+    kartu.paste(qr, (1002, 140))
+
+    # Blok teks.
+    x0, x1 = 396, 980
+    lebar = x1 - x0
+    draw.text((x0, 140), "N A M E", font=_font_kartu(True, 24), fill=WARNA_KARTU["abu"])
+    f_nama, baris_nama = _bagi_baris(draw, nama.upper(), True, 76, lebar, 2)
+    y = 172
+    for b in baris_nama:
+        draw.text((x0, y), b, font=f_nama, fill=M)
+        y += 82
+    draw.line([(x0, 356), (x1, 356)], fill=M, width=3)
+    draw.text((x0, 372), "S O N G", font=_font_kartu(True, 24), fill=WARNA_KARTU["abu"])
+    f_lagu, baris_lagu = _bagi_baris(draw, lagu, True, 46, lebar, 2)
+    y = 404
+    for b in baris_lagu:
+        draw.text((x0, y), b, font=f_lagu, fill=WARNA_KARTU["ink"])
+        y += 52
+    if artis:
+        draw.text((x0, 512), "A R T I S T", font=_font_kartu(True, 24), fill=WARNA_KARTU["abu"])
+        f_artis = _pasang_teks(draw, artis, False, 36, 22, lebar)
+        draw.text((x0, 542), artis, font=f_artis, fill=WARNA_KARTU["ink"])
+
+    # Pill NUMBER emas + nomor dari ID Discord.
+    nomor = str(member.id)[-11:]
+    y3 = 620
+    draw.rounded_rectangle(
+        [x0, y3, x0 + 150, y3 + 52], radius=10, fill=WARNA_KARTU["emas"]
+    )
+    draw.text((x0 + 18, y3 + 12), "NUMBER", font=_font_kartu(True, 24), fill=M)
+    draw.rounded_rectangle(
+        [x0 + 158, y3, x0 + 458, y3 + 52],
+        radius=10,
+        fill=WARNA_KARTU["putih"],
+        outline=M,
+        width=3,
+    )
+    draw.text((x0 + 176, y3 + 10), nomor, font=_font_kartu(False, 30), fill=WARNA_KARTU["ink"])
+    # Member since (kanan nomor), kalau datanya ada.
+    joined = getattr(member, "joined_at", None)
+    if joined is not None:
+        try:
+            tgl = joined.strftime("%Y/%m/%d")
+        except Exception:
+            tgl = ""
+        if tgl:
+            draw.text((890, 622), "MEMBER SINCE", font=_font_kartu(True, 22), fill=WARNA_KARTU["abu"])
+            draw.text((890, 648), tgl, font=_font_kartu(False, 28), fill=WARNA_KARTU["ink"])
+
+    # Footer.
+    kaki = "THIS CARD CONFIRMS THAT THE INDIVIDUAL IS A LISTENER OF ATHENIA"
+    f_kaki = _font_kartu(False, 20)
+    draw.text(
+        ((W - draw.textlength(kaki, font=f_kaki)) / 2, 708),
+        kaki,
+        font=f_kaki,
+        fill=WARNA_KARTU["abu"],
+    )
+
+    buf = io.BytesIO()
+    kartu.save(buf, "JPEG", quality=92)
+    return buf.getvalue()
+
+
+@bot.tree.command(name="musiccard", description="Buat music card JPG (nama + lagu favorit + foto profil Discord)")
+@app_commands.describe(
+    nama="Nama yang tampil di kartu",
+    lagu="Judul lagu favorit",
+    artis="Artis lagu (opsional)",
+    untuk="Buat kartu untuk member lain (opsional)",
+)
+async def musiccard(
+    interaction: discord.Interaction,
+    nama: str,
+    lagu: str,
+    artis: str | None = None,
+    untuk: discord.Member | None = None,
+):
+    if not PIL_OK:
+        await interaction.response.send_message(
+            "⚠️ Fitur music card belum tersedia di server bot ini.", ephemeral=True
+        )
+        return
+    await interaction.response.defer()
+    target = untuk or interaction.user
+    avatar_img = await _ambil_avatar(target)
+    try:
+        jpg = render_music_card(nama, lagu, artis, target, avatar_img)
+    except Exception as e:
+        print(f"[musiccard] gagal render: {e}")
+        traceback.print_exc()
+        await interaction.followup.send(
+            "⚠️ Gagal membuat music card, coba lagi ya~", ephemeral=True
+        )
+        return
+    nama_file = (
+        "music-card-"
+        + re.sub(r"[^A-Za-z0-9_-]+", "-", nama.strip().lower() or "card")[:40]
+        + ".jpg"
+    )
+    keterangan = f"🎵 Music card untuk **{nama}** — lagu favorit: **{lagu}**"
+    if artis:
+        keterangan += f" ({artis})"
+    await interaction.followup.send(
+        keterangan + "~",
+        file=discord.File(io.BytesIO(jpg), filename=nama_file),
+    )
+
+
+# ---------- Ngomong (TTS suara wanita) ----------
+# Suara utama: Microsoft Edge TTS, suara wanita Indonesia
+# id-ID-GadisNeural (lebih natural daripada Google Translate TTS).
+# Prosodi pilihan pengguna (varian B, "wanita usia 20-25 tahun"):
+# pitch +25Hz (~+12% dari nada dasar Gadis, lebih muda/cerah) dan
+# rate +5% (sedikit lebih cepat). Catatan: edge-tts hanya menerima
+# pitch dalam Hz (mis. "+25Hz"), bukan persen.
+# Intonasi mengikuti tanda baca secara alami karena GadisNeural adalah
+# suara neural — modelnya menaikkan nada di kalimat tanya (?),
+# memberi penekanan di seru (!), menurunkan nada di titik (.), dan
+# jeda di koma (,). Tag SSML seperti <break> TIDAK bisa disisipkan
+# (edge-tts meng-escape semua tag jadi teks biasa), jadi intonasi
+# dijamin lewat teksnya sendiri: _rapikan_teks_tts merapikan tanda
+# baca (tanda seru/tanya berulang diciutkan, baris baru jadi spasi,
+# kalimat terakhir dipastikan diakhiri tanda baca) supaya model
+# mendapat isyarat intonasi yang jelas.
+# edge-tts menghasilkan file MP3 lokal, lalu file itu disajikan lewat
+# server HTTP kecil di bot ini supaya Lavalink bisa memutarnya
+# (Lavalink hanya bisa memutar dari URL). Alamat server diambil dari
+# RAILWAY_PRIVATE_DOMAIN (jaringan privat Railway antar service) atau
+# TTS_BASE_URL kalau diisi manual. Kalau edge-tts gagal (mis. layanan
+# Microsoft tidak terjangkau), fallback ke Google Translate TTS
+# per potong seperti sebelumnya — jadi bot tetap ngomong.
+TTS_MAKS_KARAKTER = 500
+TTS_POTONG = 180
+TTS_VOICE = "id-ID-GadisNeural"
+TTS_PITCH = "+25Hz"
+TTS_RATE = "+5%"
+TTS_DIR = os.getenv("TTS_DIR", "tts_cache")
+TTS_PORT = int(os.getenv("TTS_PORT", "8080"))
+
+
+def _rapikan_teks_tts(teks: str) -> str:
+    """Rapikan teks supaya model neural mendapat isyarat intonasi
+    yang jelas dari tanda baca: baris baru jadi spasi, spasi ganda
+    diciutkan, tanda seru/tanya berulang diciutkan jadi satu
+    (supaya tidak over-ekspresif), dan kalimat terakhir dipastikan
+    diakhiri tanda baca (., !, ?, ... atau …) supaya nadanya turun
+    dengan benar di akhir."""
+    teks = re.sub(r"\s+", " ", teks.replace("\n", " ")).strip()
+    teks = re.sub(r"!{2,}", "!", teks)
+    teks = re.sub(r"\?{2,}", "?", teks)
+    if teks and teks[-1] not in ".!?…":
+        teks += "."
+    return teks
+
+
+def _tts_base_url() -> str:
+    base = os.getenv("TTS_BASE_URL")
+    if base:
+        return base.rstrip("/")
+    domain = os.getenv("RAILWAY_PRIVATE_DOMAIN")
+    if domain:
+        return f"http://{domain}:{TTS_PORT}"
+    return f"http://127.0.0.1:{TTS_PORT}"
+
+
+def _hapus_file_tts(path: str | None):
+    if not path:
+        return
+    try:
+        if os.path.isfile(path):
+            os.remove(path)
+    except Exception as e:
+        print(f"[tts] gagal hapus {path}: {e}")
+
+
+async def _jalankan_server_tts():
+    """Server HTTP kecil untuk file TTS, supaya Lavalink bisa memutarnya."""
+    os.makedirs(TTS_DIR, exist_ok=True)
+    app = web.Application()
+    app.router.add_static("/tts/", TTS_DIR, show_index=False)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", TTS_PORT)
+    await site.start()
+    print(f"[tts] server file TTS jalan di :{TTS_PORT} (base {_tts_base_url()})")
+
+
+@tasks.loop(minutes=5)
+async def _bersihkan_tts():
+    """Hapus file TTS yang sudah berumur >10 menit (pengaman kalau ada
+    file yang tidak terhapus saat track selesai)."""
+    try:
+        kini = time.time()
+        for nama in os.listdir(TTS_DIR):
+            path = os.path.join(TTS_DIR, nama)
+            if os.path.isfile(path) and kini - os.path.getmtime(path) > 600:
+                os.remove(path)
+    except Exception as e:
+        print(f"[tts] gagal bersih-bersih: {e}")
+
+
+async def _buat_track_tts(teks: str, requester_id: int) -> list:
+    """Buat track TTS untuk teks. Coba edge-tts (GadisNeural) dulu;
+    kalau gagal, fallback ke Google Translate TTS per potong."""
+    if EDGE_TTS_OK:
+        nama_file = f"{uuid.uuid4().hex}.mp3"
+        path = os.path.join(TTS_DIR, nama_file)
+        try:
+            os.makedirs(TTS_DIR, exist_ok=True)
+            await edge_tts.Communicate(
+                _rapikan_teks_tts(teks), TTS_VOICE, pitch=TTS_PITCH, rate=TTS_RATE
+            ).save(path)
+            url = f"{_tts_base_url()}/tts/{nama_file}"
+            daftar = await cari_track(url)
+            if daftar:
+                t = daftar[0]
+                isi_extras(
+                    t,
+                    requester_id=requester_id,
+                    judul=f"🔊 Ngomong: {teks[:60]}",
+                    artis="ATHENIA (TTS)",
+                    sumber="tts",
+                    is_tts=True,
+                )
+                t.extras.tts_file = path
+                return [t]
+            print("[ngomong] Lavalink tidak bisa memuat file TTS lokal, fallback ke Google")
+            _hapus_file_tts(path)
+        except Exception as e:
+            print(f"[ngomong] edge-tts gagal: {e}")
+            _hapus_file_tts(path)
+    # Fallback: Google Translate TTS per potong.
+    tracks = []
+    for pot in _bagi_teks_tts(_rapikan_teks_tts(teks)):
+        try:
+            daftar = await cari_track(_url_tts(pot))
+        except Exception:
+            continue
+        if not daftar:
+            continue
+        t = daftar[0]
+        isi_extras(
+            t,
+            requester_id=requester_id,
+            judul=f"🔊 Ngomong: {pot[:60]}",
+            artis="ATHENIA (TTS)",
+            sumber="tts",
+            is_tts=True,
+        )
+        tracks.append(t)
+    return tracks
+
+
+def _url_tts(teks: str) -> str:
+    q = urllib.parse.quote_plus(teks)
+    return f"https://translate.google.com/translate_tts?ie=UTF-8&tl=id&client=tw-ob&q={q}"
+
+
+def _bagi_teks_tts(teks: str, maks: int = TTS_POTONG) -> list[str]:
+    """Bagi teks jadi potongan <= maks karakter, di batas kalimat/kata."""
+    kalimat = re.split(r"(?<=[.!?])\s+", teks.strip())
+    potongan: list[str] = []
+    kini = ""
+
+    def _tambah_kata(kata: str):
+        nonlocal kini
+        # Kata yang lebih panjang dari batas dipotong paksa.
+        while len(kata) > maks:
+            potongan.append(kata[:maks])
+            kata = kata[maks:]
+        coba = (kini + " " + kata).strip()
+        if len(coba) <= maks:
+            kini = coba
+        else:
+            if kini:
+                potongan.append(kini)
+            kini = kata
+
+    for k in kalimat:
+        if not k:
+            continue
+        if len(k) > maks:
+            if kini:
+                potongan.append(kini)
+                kini = ""
+            for kata in k.split():
+                _tambah_kata(kata)
+            continue
+        coba = (kini + " " + k).strip()
+        if len(coba) <= maks:
+            kini = coba
+        else:
+            if kini:
+                potongan.append(kini)
+            kini = k
+    if kini:
+        potongan.append(kini)
+    return potongan
+
+
+async def _keluar_setelah_tts(guild: discord.Guild):
+    """Keluar dari voice setelah /ngomong selesai — hanya kalau bot
+    memang join khusus untuk TTS (tidak ada musik yang dimainkan).
+    Menunggu sampai tidak ada suara/antrean selama 3 detik berturut
+    turut, supaya jeda antar potongan tidak dikira selesai."""
+    state = get_state(guild.id)
+    diam = 0
+    for _ in range(180):  # maks. 3 menit menunggu
+        await asyncio.sleep(1)
+        if not state.tts_saja:
+            return
+        player = get_player(guild)
+        if not player or not player.connected:
+            return
+        if (
+            state.tts_dimainkan
+            and not player.playing
+            and not player.paused
+            and len(player.queue) == 0
+        ):
+            diam += 1
+            if diam >= 3:
+                try:
+                    await player.disconnect()
+                except Exception as e:
+                    print(f"[ngomong] gagal disconnect setelah TTS: {e}")
+                state.tts_saja = False
+                state.tts_dimainkan = False
+                return
+        else:
+            diam = 0
+
+
+@bot.tree.command(name="ngomong", description="Bot ngomong di voice channel (suara wanita, dari teks yang kamu ketik)")
+@app_commands.describe(teks="Teks yang dibacakan bot (maks. 500 karakter)")
+async def ngomong(interaction: discord.Interaction, teks: str):
+    teks = " ".join(teks.split())
+    if not teks:
+        await interaction.response.send_message(
+            "Teksnya tidak boleh kosong ya~", ephemeral=True
+        )
+        return
+    if len(teks) > TTS_MAKS_KARAKTER:
+        await interaction.response.send_message(
+            f"Teksnya maksimal {TTS_MAKS_KARAKTER} karakter ya~ (punyamu {len(teks)})",
+            ephemeral=True,
+        )
+        return
+    if not interaction.user.voice or not interaction.user.voice.channel:
+        await interaction.response.send_message(
+            "Masuk dulu ke voice channel ya, baru aku bisa ikut ngomong~ 🎤",
+            ephemeral=True,
+        )
+        return
+    await interaction.response.defer()
+    if not wavelink.Pool.nodes:
+        await interaction.followup.send(
+            "⏳ Lavalink belum terhubung — tunggu beberapa detik lalu coba lagi ya~",
+            ephemeral=True,
+        )
+        return
+    player = await pastikan_player(interaction)
+    if not player:
+        return
+    state = get_state(interaction.guild_id)
+    # Kalau lagi tidak ada musik, bot join khusus untuk ngomong dan
+    # keluar sendiri setelah selesai.
+    tts_saja = not (player.playing or player.paused or len(player.queue) > 0)
+    state.tts_saja = tts_saja
+    state.tts_dimainkan = False
+    tracks = await _buat_track_tts(teks, interaction.user.id)
+    if not tracks:
+        await interaction.followup.send("⚠️ Gagal membuat suara, coba lagi ya~")
+        return
+    if player.playing or player.paused:
+        # Lagu sedang jalan: ngomong setelah lagu ini selesai.
+        for i, t in enumerate(tracks):
+            player.queue.put_at(i, t)
+        await interaction.followup.send(
+            f"🔊 Oke, aku ngomong setelah lagu ini selesai: \"{teks[:100]}\""
+        )
+    else:
+        await player.play(tracks[0])
+        for i, t in enumerate(tracks[1:]):
+            player.queue.put_at(i, t)
+        await interaction.followup.send(f"🔊 \"{teks[:100]}\"")
+    if tts_saja:
+        asyncio.create_task(_keluar_setelah_tts(interaction.guild))
 
 
 # ---------- Playlist: nama custom, lagu bisa ditumpuk ----------

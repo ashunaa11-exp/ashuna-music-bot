@@ -52,6 +52,8 @@ menolak kalau pemilik app tidak berlangganan Premium, jadi jangan andalkan.
 | `/leave` | Bot keluar dari voice channel |
 | `/music` | Bantuan |
 | `/help` | Bantuan — daftar semua command yang tersedia (sama seperti `/music`) |
+| `/musiccard <nama> <lagu>` | Buat music card JPG ala kartu ID (nama + lagu favorit + foto profil Discord; opsional: artis, member lain) |
+| `/ngomong <teks>` | Bot ngomong di voice channel dengan suara wanita (TTS, maks. 500 karakter) |
 | `/playlist buat <nama>` | Buat playlist baru dengan nama sendiri (per server) |
 | `/playlist tambah <nama> <judul/link>` | Tambah lagu ke playlist (judul, link YouTube, atau link Spotify) |
 | `/playlist putar <nama>` | Putar semua lagu di playlist |
@@ -62,6 +64,39 @@ menolak kalau pemilik app tidak berlangganan Premium, jadi jangan andalkan.
 
 Playlist disimpan di `playlists.json` di server bot (maks. 20 playlist per server, 100 lagu per playlist). Catatan: filesystem Railway hilang setiap redeploy, jadi playlist ikut hilang saat bot di-redeploy — supaya permanen, simpan file itu di volume persisten (atur `PLAYLIST_FILE` ke path di volume itu).
 
+## Music Card (`/musiccard`)
+
+`/musiccard <nama> <lagu> [artis] [untuk]` membuat kartu musik **JPG** ala kartu
+ID (header maroon "MUSIC CARD", latar krem, foto profil Discord di kiri, nama
+besar maroon, judul lagu favorit, pill NUMBER emas dari ID Discord, dan QR
+profil Discord). Fotonya diambil dari foto profil Discord yang menjalankan
+command (atau member yang disebut di `untuk`). Kartu di-render dengan Pillow
+di server bot; font DejaVu di-install lewat `Dockerfile`.
+
+## Ngomong (`/ngomong`)
+
+`/ngomong <teks>` membuat bot berbicara di voice channel dengan suara wanita
+Indonesia yang natural (**Microsoft Edge TTS, suara `id-ID-GadisNeural`**,
+maks. 500 karakter). Prosodi diatur ke varian yang dipilih pengguna
+("wanita usia 20-25 tahun"): pitch `+25Hz` (lebih muda/cerah) dan rate
+`+5%` (sedikit lebih cepat). Intonasi mengikuti tanda baca secara alami
+karena GadisNeural adalah suara neural — nadanya naik di kalimat tanya
+(`?`), memberi penekanan di seru (`!`), turun di titik (`.`), dan jeda
+di koma (`,`); teks dirapikan dulu (tanda seru/tanya berulang diciutkan,
+baris baru jadi spasi, kalimat terakhir dipastikan diakhiri tanda baca)
+supaya isyarat intonasinya jelas. Bot menghasilkan file MP3 dengan
+`edge-tts`, lalu menyajikannya lewat server HTTP kecil di bot (port
+`TTS_PORT`, default 8080) supaya Lavalink bisa memutarnya; alamat server
+diambil dari `RAILWAY_PRIVATE_DOMAIN` (jaringan privat Railway) atau
+`TTS_BASE_URL`. File MP3 dihapus setelah selesai diputar (plus
+bersih-bersih berkala tiap 5 menit untuk file berumur >10 menit). Kalau
+Edge TTS gagal (mis. layanan Microsoft tidak terjangkau), bot otomatis
+fallback ke Google Translate TTS per potong (maks. 180 karakter per
+potong). Kalau tidak ada musik yang diputar, bot join voice, ngomong,
+lalu keluar sendiri setelah selesai; kalau ada lagu yang sedang jalan,
+bot ngomong setelah lagu itu selesai. Potongan TTS tidak memunculkan
+kartu "Sedang Diputar", tidak masuk riwayat Previous, dan tidak mengubah
+status voice channel.
 
 `/play` menerima:
 - Link **track Spotify** — 1 lagu
