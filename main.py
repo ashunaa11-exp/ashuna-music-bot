@@ -311,7 +311,7 @@ def _label_sumber_polos(sumber: str) -> str:
 def embed_sekarang(track: wavelink.Playable, player: wavelink.Player, guild_id: int) -> discord.Embed:
     info = info_track(track)
     # Kartu "Sedang Diputar" — tema minimal seperti referensi pengguna:
-    # judul embed "ATHENIA", judul lagu (klik) + artis, "Requested by",
+    # judul embed "Now Playing", judul lagu (klik) + artis, "Requested by",
     # sumber + durasi, thumbnail artwork, footer "Queue: NN • Volume: X%".
     state = get_state(guild_id)
     judul_lagu = info["judul"]
@@ -325,7 +325,7 @@ def embed_sekarang(track: wavelink.Playable, player: wavelink.Player, guild_id: 
     dur = "LIVE" if info["is_stream"] else format_durasi(info["durasi"])
     baris.append(f"{_label_sumber_polos(info['sumber'])} • {dur}")
     embed = discord.Embed(
-        title="ATHENIA",
+        title="Now Playing",
         description="\n".join(baris),
         color=discord.Color.from_rgb(255, 255, 255),
     )
