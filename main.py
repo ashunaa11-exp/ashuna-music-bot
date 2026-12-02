@@ -44,6 +44,7 @@ import asyncio
 import io
 import json
 import os
+import random
 import re
 import time
 import traceback
@@ -137,6 +138,14 @@ class GuildState:
     tts_saja: bool = False
     # True sejak potongan TTS pertama mulai diputar (untuk auto-leave).
     tts_dimainkan: bool = False
+    # /autoplay: True kalau bot lanjut memutar lagu mirip saat antrean habis.
+    autoplay: bool = False
+    # URI lagu yang sudah diputar lewat autoplay (anti pengulangan).
+    autoplay_riwayat: list = field(default_factory=list)
+    # Kegagalan autoplay beruntun (3x gagal -> autoplay dimatikan).
+    autoplay_gagal: int = 0
+    # True kalau /stop baru ditekan (supaya autoplay tidak jalan setelah /stop).
+    stop_ditekan: bool = False
 
 
 guilds: dict[int, GuildState] = {}
@@ -754,6 +763,111 @@ async def on_wavelink_track_end(payload: wavelink.TrackEndEventPayload):
     player = payload.player
     if player and player.guild and len(player.queue) == 0:
         await atur_status_voice(player, None)
+    # Autoplay: lagu habis alami / dilewati (bukan /stop) + antrean kosong
+    # + autoplay nyala -> cari lagu mirip dan putar (di task terpisah
+    # supaya pencarian tidak menahan event ini).
+    if (
+        payload.reason in ("finished", "stopped")
+        and player
+        and player.guild
+        and player.connected
+        and len(player.queue) == 0
+        and player.queue.mode is wavelink.QueueMode.normal
+    ):
+        state = get_state(player.guild.id)
+        if state.autoplay:
+            info = info_track(payload.track)
+            if not info["is_tts"] and not info["is_test"]:
+                if state.stop_ditekan:
+                    # /stop yang menyebabkan track berhenti — jangan autoplay.
+                    state.stop_ditekan = False
+                else:
+                    asyncio.create_task(
+                        _autoplay_lanjut(player, player.guild.id, info)
+                    )
+
+
+async def _autoplay_lanjut(
+    player: wavelink.Player, guild_id: int, info_terakhir: dict
+) -> None:
+    """Cari lagu mirip (artis yang sama) dan putar saat antrean habis.
+    Dipanggil dari on_wavelink_track_end kalau autoplay nyala."""
+    state = get_state(guild_id)
+    artis = (info_terakhir.get("artis") or "").strip()
+    judul = (info_terakhir.get("judul") or "").strip()
+    uri_terakhir = info_terakhir.get("url") or ""
+    sudah = set(state.autoplay_riwayat)
+    if uri_terakhir:
+        sudah.add(uri_terakhir)
+    # Cari berdasarkan artis dulu (lagu lain dari artis yang sama),
+    # kalau tidak ada hasil, coba berdasarkan judul lagu.
+    kandidat: list = []
+    queries = ([artis] if artis and artis != "-" else []) + ([judul] if judul else [])
+    for query in queries:
+        try:
+            daftar = await cari_track(query)
+        except Exception as e:
+            print(f"[autoplay] gagal cari '{query}': {e}")
+            continue
+        for t in daftar:
+            info_t = info_track(t)
+            uri_t = info_t["url"] or t.uri or ""
+            if uri_t and uri_t in sudah:
+                continue
+            if judul and (info_t["judul"] or "").strip().lower() == judul.lower():
+                continue
+            kandidat.append(t)
+        if kandidat:
+            break
+    if not kandidat:
+        state.autoplay_gagal += 1
+        print(f"[autoplay] tidak ketemu lagu mirip (gagal {state.autoplay_gagal}x)")
+        if state.autoplay_gagal >= 3:
+            state.autoplay = False
+            state.autoplay_gagal = 0
+            if state.channel_teks:
+                try:
+                    await state.channel_teks.send(
+                        "🔁 Autoplay dimatikan — tidak ketemu lagu mirip "
+                        "3x berturut-turut."
+                    )
+                except Exception:
+                    pass
+        return
+    # Validasi ulang: user mungkin sudah memutar lagu lain selama pencarian.
+    player_baru = get_player(player.guild)
+    if (
+        not state.autoplay
+        or not player_baru
+        or player_baru is not player
+        or not player_baru.connected
+        or player_baru.playing
+        or player_baru.paused
+        or len(player_baru.queue) > 0
+        or player_baru.queue.mode is not wavelink.QueueMode.normal
+    ):
+        return
+    # Pilih acak dari 5 kandidat teratas supaya tidak selalu lagu yang sama.
+    pilihan = random.choice(kandidat[:5])
+    info_p = info_track(pilihan)
+    isi_extras(
+        pilihan,
+        requester_id=info_terakhir.get("requester_id") or 0,
+        sumber="search",
+    )
+    state.autoplay_riwayat.append(info_p["url"] or pilihan.uri or "")
+    state.autoplay_riwayat = state.autoplay_riwayat[-20:]
+    state.autoplay_gagal = 0
+    player_baru.queue.put(pilihan)
+    pertama = player_baru.queue.get()
+    await player_baru.play(pertama)
+    if state.channel_teks:
+        try:
+            await state.channel_teks.send(
+                f"🔁 Autoplay: **{info_p['judul']}** — {info_p['artis']}~"
+            )
+        except Exception:
+            pass
 
 
 @bot.event
@@ -1203,6 +1317,135 @@ async def play(interaction: discord.Interaction, masukan: str):
         )
 
 
+# ---------- /cari: cari lagu lalu pilih dari hasil (judul + artis) ----------
+class ViewPilihLagu(discord.ui.View):
+    """Menu pilih hasil pencarian /cari (judul + artis + durasi)."""
+
+    def __init__(self, tracks: list, requester_id: int):
+        super().__init__(timeout=60)
+        self.tracks = tracks
+        self.requester_id = requester_id
+        self.pesan: discord.Message | None = None
+        opsi = []
+        for i, t in enumerate(tracks):
+            info = info_track(t)
+            label = info["judul"] or "?"
+            if len(label) > 100:
+                label = label[:97] + "..."
+            desc = f"{info['artis'] or '-'} • {format_durasi(info['durasi'])}"
+            if len(desc) > 100:
+                desc = desc[:97] + "..."
+            opsi.append(
+                discord.SelectOption(label=label, description=desc, value=str(i))
+            )
+        pilih = discord.ui.Select(
+            placeholder="Pilih lagu yang mau diputar...",
+            options=opsi,
+            min_values=1,
+            max_values=1,
+        )
+        pilih.callback = self.pilih_lagu
+        self.add_item(pilih)
+
+    async def pilih_lagu(self, interaction: discord.Interaction):
+        if interaction.user.id != self.requester_id:
+            await interaction.response.send_message(
+                "Pilihan ini bukan untukmu~", ephemeral=True
+            )
+            return
+        if not interaction.user.voice or not interaction.user.voice.channel:
+            await interaction.response.send_message(
+                "Masuk dulu ke voice channel ya, baru aku bisa ikut~ 🎤",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer()
+        idx = int(interaction.data["values"][0])
+        track = self.tracks[idx]
+        player = await pastikan_player(interaction)
+        if not player:
+            return
+        isi_extras(track, requester_id=self.requester_id, sumber="search")
+        was_playing = player.playing or player.paused
+        player.queue.put(track)
+        if not was_playing:
+            pertama = player.queue.get()
+            await player.play(pertama)
+        info = info_track(track)
+        # Nonaktifkan menu pilih di pesan hasil pencarian.
+        try:
+            if self.pesan:
+                for item in self.children:
+                    item.disabled = True
+                await self.pesan.edit(view=self)
+        except Exception:
+            pass
+        self.stop()
+        if was_playing:
+            await interaction.followup.send(
+                f"➕ Ditambahkan ke antrean: **{info['judul']}** — {info['artis']}~"
+            )
+        else:
+            await interaction.followup.send(
+                f"🎵 Memutar **{info['judul']}** — {info['artis']}~"
+            )
+
+    async def on_timeout(self):
+        # Waktu habis: nonaktifkan menu pilih di pesan hasil pencarian.
+        try:
+            if self.pesan:
+                for item in self.children:
+                    item.disabled = True
+                await self.pesan.edit(view=self)
+        except Exception:
+            pass
+
+
+@bot.tree.command(name="cari", description="Cari lagu, lalu pilih dari hasil (judul + artis)")
+@app_commands.describe(kata="Judul lagu / nama artis yang dicari")
+async def cari(interaction: discord.Interaction, kata: str):
+    # Cek voice DULU sebelum defer (pola yang sama seperti /play).
+    if not interaction.user.voice or not interaction.user.voice.channel:
+        await interaction.response.send_message(
+            "Masuk dulu ke voice channel ya, baru aku bisa ikut~ 🎤", ephemeral=True
+        )
+        return
+    await interaction.response.defer()
+    if not wavelink.Pool.nodes:
+        await interaction.followup.send(
+            "⏳ Lavalink belum terhubung — tunggu beberapa detik lalu coba lagi ya~",
+            ephemeral=True,
+        )
+        return
+    daftar = await cari_track(kata)
+    if not daftar:
+        await interaction.followup.send(
+            f"Tidak ketemu audio untuk \"{kata}\" — SoundCloud & YouTube "
+            "sama-sama tidak merespons. Coba lagi sebentar ya~"
+        )
+        return
+    hasil = daftar[:5]
+    garis = "────────────────────"
+    baris = [garis, f"**Hasil pencarian: \"{kata}\"**", ""]
+    for i, t in enumerate(hasil, start=1):
+        info = info_track(t)
+        dur = "LIVE" if info["is_stream"] else format_durasi(info["durasi"])
+        baris.append(f"**{i}. {info['judul']}**")
+        baris.append(f"{info['artis'] or '-'} • {dur}")
+        baris.append("")
+    baris.append("Pilih salah satu di menu bawah ini~ (60 detik)")
+    baris.append(garis)
+    embed = discord.Embed(
+        title="🔍 CARI LAGU",
+        description="\n".join(baris),
+        color=discord.Color.from_rgb(255, 200, 0),
+    )
+    embed.set_footer(text="ASHUNA MUSIC • /cari untuk mencari lagu lain")
+    view = ViewPilihLagu(hasil, interaction.user.id)
+    pesan = await interaction.followup.send(embed=embed, view=view)
+    view.pesan = pesan
+
+
 @bot.tree.command(name="skip", description="Lewati lagu yang sedang diputar")
 async def skip(interaction: discord.Interaction):
     player = get_player(interaction.guild)
@@ -1219,6 +1462,8 @@ async def stop(interaction: discord.Interaction):
     if player:
         player.queue.clear()
         if player.playing or player.paused:
+            # Tandai supaya autoplay tidak langsung jalan setelah /stop.
+            get_state(interaction.guild_id).stop_ditekan = True
             await player.skip()
         await atur_status_voice(player, None)
     reset_panel_musik(interaction.guild_id)
@@ -1326,6 +1571,22 @@ async def efek_status(interaction: discord.Interaction):
     )
 
 
+@bot.tree.command(name="autoplay", description="Nyalakan/matikan autoplay (lanjut lagu mirip saat antrean habis)")
+async def autoplay_cmd(interaction: discord.Interaction):
+    state = get_state(interaction.guild_id)
+    state.autoplay = not state.autoplay
+    if state.autoplay:
+        state.autoplay_gagal = 0
+        await interaction.response.send_message(
+            "🔁 Autoplay **nyala** — kalau antrean habis, aku lanjut memutar "
+            "lagu mirip (artis yang sama)~"
+        )
+    else:
+        await interaction.response.send_message(
+            "🔁 Autoplay **mati** — musik berhenti saat antrean habis."
+        )
+
+
 @bot.tree.command(name="leave", description="Bot keluar dari voice channel")
 async def leave(interaction: discord.Interaction):
     player = get_player(interaction.guild)
@@ -1359,6 +1620,8 @@ def embed_bantuan() -> discord.Embed:
             "🔊 `/volume <0-100>` — Atur volume\n"
             "🎧 `/8d` • `/slowed` • `/bassboost` — Nyalakan/matikan efek audio\n"
             "🎧 `/efek` — Lihat efek audio yang sedang aktif\n"
+            "🔍 `/cari <judul>` — Cari lagu, lalu pilih dari hasil (judul + artis)\n"
+            "🔁 `/autoplay` — Nyalakan/matikan autoplay (lanjut lagu mirip saat antrean habis)\n"
             "🎛️ Panel *Sedang Diputar* punya tombol (3 atas + 3 bawah): ◀◀ Previous, ❚❚ Pause, ▶ Resume, ▶▶ Next, ↻ Loop, ⇄ Shuffle — biru saat idle, hijau saat aktif\n"
             "🔔 `/testsuara` — Putar nada beep untuk cek suara\n"
             "👋 `/leave` — Keluar dari voice\n"

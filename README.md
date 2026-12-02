@@ -39,6 +39,8 @@ Di telinga hasilnya sama, dan keterangan lagunya tetap dari Spotify.
 | `/slowed` | Nyalakan/matikan efek slowed (tempo lebih lambat) |
 | `/bassboost` | Nyalakan/matikan efek bass boost |
 | `/efek` | Lihat efek audio yang sedang aktif |
+| `/cari <judul>` | Cari lagu, lalu pilih dari 5 hasil (judul + artis + durasi) |
+| `/autoplay` | Nyalakan/matikan autoplay (lanjut lagu mirip saat antrean habis) |
 | `/testsuara` | Putar nada beep untuk cek suara |
 | `/leave` | Bot keluar dari voice channel |
 | `/music` | Bantuan |
@@ -94,6 +96,20 @@ status voice channel.
 - Link **playlist / album Spotify** — semua lagunya masuk antrean (maks. 100)
 - Link **video YouTube** atau **playlist YouTube** (maks. 100)
 - **Judul lagu** — dicari di SoundCloud dulu, lalu YouTube Music
+
+`/cari <judul>` menampilkan 5 hasil pencarian (judul + artis + durasi) dengan
+menu pilih — berguna kalau `/play` sering memutar lagu yang salah (mis. judul
+sama tapi artis beda). Pilih salah satu di menu (60 detik, hanya yang
+menjalankan command yang bisa memilih); lagu yang dipilih langsung diputar
+atau masuk antrean seperti `/play`.
+
+`/autoplay` menyalakan/mematikan autoplay per server (default mati). Kalau
+nyala dan antrean habis, bot otomatis mencari lagu mirip (artis yang sama,
+dipilih acak dari 5 hasil teratas, tidak mengulang lagu yang baru diputar)
+dan memutarnya, dengan pesan "🔁 Autoplay: ...". Autoplay tidak jalan untuk
+potongan TTS / nada tes, tidak jalan saat mode Loop aktif, dan tidak jalan
+setelah `/stop` (sekali). Kalau 3x berturut-turut tidak ketemu lagu mirip,
+autoplay dimatikan sendiri.
 
 Setiap lagu yang mulai diputar, bot mengirim embed **"🎵 Sedang Diputar"** ke
 channel tempat command dipakai: judul, artis, album, durasi, cover, yang
