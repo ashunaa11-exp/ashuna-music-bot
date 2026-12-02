@@ -441,18 +441,86 @@ async def judul_dari_link_youtube(url: str) -> str | None:
     return info["judul_lengkap"] if info else None
 
 
+async def stream_url_youtube(video_url: str) -> str | None:
+    """Ambil URL stream audio LANGSUNG dari video YouTube lewat yt-dlp.
+    Dipakai supaya link memutar VIDEO YANG PERSIS dari linknya, bukan
+    upload lain dari hasil pencarian. Kembalikan None kalau gagal.
+    Dijalankan di thread terpisah supaya tidak memblokir bot."""
+    import subprocess
+    import sys
+
+    def _jalankan():
+        try:
+            out = subprocess.run(
+                [sys.executable, "-m", "yt_dlp", "--no-playlist",
+                 "--extractor-args", "youtube:player_client=android,ios,tv",
+                 "-f", "bestaudio[ext=m4a]/bestaudio/best",
+                 "-g", video_url],
+                capture_output=True, text=True, timeout=15,
+            )
+            for baris in (out.stdout or "").splitlines():
+                baris = baris.strip()
+                if baris.startswith("http"):
+                    return baris
+            # Gagal: catat baris error terakhir supaya bisa didiagnosis.
+            err = (out.stderr or "").strip().splitlines()
+            print(f"[yt-dlp] gagal untuk '{video_url}': "
+                  f"{err[-1] if err else 'tanpa output'}")
+            return None
+        except Exception as e:
+            print(f"[yt-dlp] gagal untuk '{video_url}': {e}")
+            return None
+
+    return await asyncio.to_thread(_jalankan)
+
+
 async def cari_track(query: str) -> list[wavelink.Playable]:
     """Cari lagu di Lavalink. Sumber utama sekarang YouTube Music.
     Judul lagu: dicari langsung lewat YouTube Music (SoundCloud di
     Lavalink sedang rusak — "Did not detect any supported formats").
-    Link YouTube: diambil judulnya lewat oEmbed, lalu dicari di
-    YouTube Music (video yang persis dipakai kalau ada di hasil
-    pencarian, kalau tidak pakai hasil teratas)."""
+    Link YouTube: diusahakan memutar VIDEO YANG PERSIS dari linknya:
+      1. Muat langsung lewat URL YouTube Music (klien MUSIC yang andal).
+      2. yt-dlp: stream audio video yang persis, diputar via HTTP.
+      3. oEmbed + cari lewat YouTube Music (video persis dipakai kalau
+         ada di hasil pencarian, kalau tidak pakai hasil teratas)."""
     try:
         if YOUTUBE_RE.search(query):
             vid = _id_video_youtube(query)
             info = await oembed_video(query)
-            # oEmbed + YouTube Music.
+            # 1. Muat video yang persis lewat YouTube Music.
+            if vid:
+                try:
+                    hasil = await wavelink.Playable.search(
+                        f"https://music.youtube.com/watch?v={vid}"
+                    )
+                    daftar = _ke_daftar(hasil)
+                    if daftar and vid in (daftar[0].uri or ""):
+                        t = daftar[0]
+                        if info:
+                            t.extras.judul = info["judul"]
+                            t.extras.artis = info["artis"]
+                        # Kartu tetap menautkan ke video YouTube aslinya.
+                        t.extras.url = query
+                        return [t]
+                except Exception as e:
+                    print(f"[lavalink] muat YTM langsung gagal untuk '{vid}': {e}")
+            # 2. yt-dlp: stream video yang persis dari link.
+            stream = await stream_url_youtube(query)
+            if stream:
+                try:
+                    hasil = await wavelink.Playable.search(stream)
+                    daftar = _ke_daftar(hasil)
+                    if daftar:
+                        t = daftar[0]
+                        if info:
+                            t.extras.judul = info["judul"]
+                            t.extras.artis = info["artis"]
+                        # Kartu tetap menautkan ke video YouTube aslinya.
+                        t.extras.url = query
+                        return [t]
+                except Exception as e:
+                    print(f"[lavalink] stream yt-dlp gagal: {e}")
+            # 3. Fallback: oEmbed + YouTube Music.
             q = info["judul_lengkap"] if info else None
             if q:
                 try:
