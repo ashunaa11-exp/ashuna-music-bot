@@ -15,7 +15,7 @@
 #   /queue  - lihat antrean lagu
 #   /nowplaying - info lagu yang sedang diputar
 #   /volume <0-100> - atur volume (berlaku langsung, juga saat lagu jalan)
-#   /8d /slowed /bassboost - efek audio (toggle)   /efek - lihat efek aktif
+#   /8d /slowed /bassboost - efek audio (toggle; /slowed = Slowed+Reverb)   /efek - lihat efek aktif
 #   Panel "Sedang Diputar" punya tombol interaktif (3 atas + 3 bawah):
 #   Previous, Pause, Resume / Next, Loop, Shuffle — simbol teks, biru saat
 #   idle, hijau saat aktif (kecuali Previous/Next yang selalu biru)
@@ -222,12 +222,22 @@ def get_player(guild: discord.Guild) -> wavelink.Player | None:
 
 # ---------- Efek audio (filter Lavalink) ----------
 # 8D = rotation (suara berputar mengelilingi pendengar),
-# slowed = timescale (tempo lebih lambat),
+# slowed+reverb = timescale (tempo lebih lambat, tidak terlalu lambat) +
+#   low-pass (suara lebih hangat/gelap seperti gema) + tremolo lambat
+#   (alunan halus seperti reverb). Lavalink tidak punya filter reverb
+#   bawaan, jadi reverb disimulasikan dengan kombinasi ini.
 # bassboost = equalizer (frekuensi rendah dinaikkan).
 # Efek disimpan per server di GuildState dan digabung jadi satu Filters
 # setiap kali diubah, supaya efek yang satu tidak mematikan yang lain.
 # Bassboost: 15 band equalizer Lavalink (0 = frekuensi terendah).
 GAIN_BASSBOOST = [0.4, 0.35, 0.2, 0.1] + [0.0] * 11
+# Slowed+Reverb: tempo hanya sedikit lebih lambat (tidak terlalu lambat),
+# nada sedikit lebih rendah, low-pass lembut + tremolo lambat untuk gema.
+SLOWED_SPEED = 0.9
+SLOWED_PITCH = 0.95
+REVERB_LOWPASS_SMOOTHING = 2.0
+REVERB_TREMOLO_FREQ = 1.0
+REVERB_TREMOLO_DEPTH = 0.2
 
 
 async def terapkan_efek(player: wavelink.Player, state: GuildState) -> None:
@@ -236,7 +246,9 @@ async def terapkan_efek(player: wavelink.Player, state: GuildState) -> None:
     if state.efek_8d:
         f.rotation.set(rotation_hz=0.2)
     if state.efek_slowed:
-        f.timescale.set(speed=0.8, pitch=0.9, rate=1.0)
+        f.timescale.set(speed=SLOWED_SPEED, pitch=SLOWED_PITCH, rate=1.0)
+        f.low_pass.set(smoothing=REVERB_LOWPASS_SMOOTHING)
+        f.tremolo.set(frequency=REVERB_TREMOLO_FREQ, depth=REVERB_TREMOLO_DEPTH)
     if state.efek_bassboost:
         f.equalizer.set(
             bands=[{"band": n, "gain": g} for n, g in enumerate(GAIN_BASSBOOST)]
@@ -249,7 +261,7 @@ def teks_efek_aktif(state: GuildState) -> str:
     if state.efek_8d:
         aktif.append("8D")
     if state.efek_slowed:
-        aktif.append("Slowed")
+        aktif.append("Slowed+Reverb")
     if state.efek_bassboost:
         aktif.append("BassBoost")
     return ", ".join(aktif) if aktif else "tidak ada"
@@ -1816,7 +1828,7 @@ async def toggle_efek(interaction: discord.Interaction, nama: str) -> None:
         label, nyala = "8D", state.efek_8d
     elif nama == "slowed":
         state.efek_slowed = not state.efek_slowed
-        label, nyala = "Slowed", state.efek_slowed
+        label, nyala = "Slowed+Reverb", state.efek_slowed
     else:
         state.efek_bassboost = not state.efek_bassboost
         label, nyala = "BassBoost", state.efek_bassboost
@@ -1832,7 +1844,7 @@ async def efek_8d(interaction: discord.Interaction):
     await toggle_efek(interaction, "8d")
 
 
-@bot.tree.command(name="slowed", description="Nyalakan/matikan efek slowed (tempo lebih lambat)")
+@bot.tree.command(name="slowed", description="Nyalakan/matikan efek Slowed + Reverb (tempo lebih lambat + gema)")
 async def efek_slowed(interaction: discord.Interaction):
     await toggle_efek(interaction, "slowed")
 
@@ -1898,7 +1910,7 @@ def embed_bantuan() -> discord.Embed:
             "📜 `/queue` — Lihat antrean\n"
             "🎵 `/nowplaying` — Info lagu yang sedang diputar\n"
             "🔊 `/volume <0-100>` — Atur volume\n"
-            "🎧 `/8d` • `/slowed` • `/bassboost` — Nyalakan/matikan efek audio\n"
+            "🎧 `/8d` • `/slowed` (Slowed+Reverb) • `/bassboost` — Nyalakan/matikan efek audio\n"
             "🎧 `/efek` — Lihat efek audio yang sedang aktif\n"
             "🔍 `/cari <judul>` — Cari lagu, lalu pilih dari hasil (judul + artis)\n"
             "🔁 `/autoplay` — Nyalakan/matikan autoplay (lanjut lagu mirip saat antrean habis)\n"

@@ -44,7 +44,7 @@ menolak kalau pemilik app tidak berlangganan Premium, jadi jangan andalkan.
 | `/nowplaying` | Info lagu yang sedang diputar |
 | `/volume <0-100>` | Atur volume (berlaku langsung, juga saat lagu jalan) |
 | `/8d` | Nyalakan/matikan efek audio 8D (suara berputar mengelilingi) |
-| `/slowed` | Nyalakan/matikan efek slowed (tempo lebih lambat) |
+| `/slowed` | Nyalakan/matikan efek Slowed + Reverb (tempo sedikit lebih lambat + gema) |
 | `/bassboost` | Nyalakan/matikan efek bass boost |
 | `/efek` | Lihat efek audio yang sedang aktif |
 | `/cari <judul>` | Cari lagu, lalu pilih dari 5 hasil (judul + artis + durasi) |
