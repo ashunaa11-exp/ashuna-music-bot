@@ -294,17 +294,18 @@ def label_sumber(sumber: str) -> str:
 
 
 def _label_sumber_polos(sumber: str) -> str:
-    """Label sumber polos untuk kartu minimal. SEMUA lagu dari link YouTube,
-    pencarian judul, DAN link Spotify sumbernya 'YouTube' (dengan logo ▶️),
-    karena audionya memang diputar lewat YouTube. SoundCloud dan Ngomong
-    tetap ditulis apa adanya (bukan YouTube). TIDAK PERNAH ditulis
+    """Label sumber untuk kartu minimal. SEMUA lagu dari link YouTube,
+    pencarian judul, DAN link Spotify sumbernya 'YouTube' dengan logo
+    YouTube ASLI (application emoji <:youtube:1577703630935433389>, diunggah
+    lewat Developer Portal — bukan emoji segitiga ▶️). SoundCloud dan
+    Ngomong tetap ditulis apa adanya (bukan YouTube). TIDAK PERNAH ditulis
     'FLAC / Lossless' — audio ATHENIA terkompresi, bukan FLAC asli."""
     if sumber in ("spotify", "youtube", "youtube_music", "search"):
-        return "▶️ YouTube"
+        return "<:youtube:1577703630935433389> YouTube"
     return {
         "soundcloud": "SoundCloud",
         "tts": "Ngomong",
-    }.get(sumber, "▶️ YouTube")
+    }.get(sumber, "<:youtube:1577703630935433389> YouTube")
 
 
 def embed_sekarang(track: wavelink.Playable, player: wavelink.Player, guild_id: int) -> discord.Embed:
