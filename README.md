@@ -50,11 +50,6 @@ Di telinga hasilnya sama, dan keterangan lagunya tetap dari Spotify.
 | `/musiccard <nama> <lagu>` | Buat music card JPG ala kartu ID (nama + lagu favorit + foto profil Discord; opsional: artis, member lain) |
 | `/ngomong <teks>` | Bot ngomong di voice channel dengan suara wanita (TTS, maks. 500 karakter) |
 | `/serverstat` | Statistik server (pemilik, anggota, channel, role, emoji, boost, yang sedang di voice) |
-| `/serverstats setup` | Buat channel statistik di paling atas (kategori "SERVER STATS", auto-update) |
-| `/serverstats tambah <stat>` | Tambah satu statistik (anggota, channel, teks, voice, role, emoji, boost, di voice) |
-| `/serverstats hapus <stat>` | Hapus satu statistik |
-| `/serverstats daftar` | Lihat statistik yang sedang ditampilkan |
-| `/serverstats off` | Hapus semua channel statistik |
 | `/playlist buat <nama>` | Buat playlist baru dengan nama sendiri (per server) |
 | `/playlist tambah <nama> <judul/link>` | Tambah lagu ke playlist (judul, link YouTube, atau link Spotify) |
 | `/playlist putar <nama>` | Putar semua lagu di playlist |
