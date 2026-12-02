@@ -1158,6 +1158,27 @@ class PanelMusikView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        """Kunci panel (2 Des 2026, pilihan user: 'Yang di voice channel
+        saja'): hanya anggota yang sedang berada di voice channel yang
+        sama dengan bot yang boleh memakai tombol. Orang di luar voice
+        (atau di voice lain) ditolak dengan pesan ephemeral, supaya tidak
+        ada yang usil menekan Stop/Skip dari luar."""
+        player = self._player(interaction)
+        if not player:
+            # Bot tidak sedang di voice: biarkan handler tombol memberi
+            # pesannya sendiri ("Aku tidak sedang di voice channel~").
+            return True
+        voice = getattr(interaction.user, "voice", None)
+        channel = voice.channel if voice else None
+        if channel is None or channel.id != player.channel.id:
+            await interaction.response.send_message(
+                "Masuk dulu ke voice channel yang sama dengan bot ya~",
+                ephemeral=True,
+            )
+            return False
+        return True
+
     def _player(self, interaction: discord.Interaction):
         player = get_player(interaction.guild)
         if not player or not player.connected:
@@ -1984,7 +2005,7 @@ def embed_bantuan() -> discord.Embed:
             "🔍 `/cari <judul>` — Cari lagu, lalu pilih dari hasil (judul + artis)\n"
             "🔁 `/autoplay` — Nyalakan/matikan autoplay (lanjut lagu mirip saat antrean habis)\n"
             "🎵 `/lirik [judul]` — Lihat lirik lagu yang sedang diputar / cari lirik\n"
-            "🎛️ Panel *Sedang Diputar* punya tombol teks: baris atas Previous, Pause, Skip, Stop; baris bawah Shuffle, Repeat, Queue — biru saat idle, hijau saat aktif\n"
+            "🎛️ Panel *Sedang Diputar* punya tombol teks: baris atas Previous, Pause, Skip, Stop; baris bawah Shuffle, Repeat, Queue — biru saat idle, hijau saat aktif. Tombol panel hanya bisa dipakai yang sedang berada di voice channel yang sama dengan bot\n"
             "👋 `/leave` — Keluar dari voice\n"
             "🎶 `/playlist buat <nama>` — Buat playlist dengan nama sendiri\n"
             "🎶 `/playlist tambah <nama> <judul/link>` — Tambah lagu ke playlist\n"
