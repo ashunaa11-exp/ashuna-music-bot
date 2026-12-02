@@ -485,8 +485,10 @@ async def cari_track(query: str) -> list[wavelink.Playable]:
     Lavalink sedang rusak — "Did not detect any supported formats").
     Link YouTube: diusahakan memutar VIDEO YANG PERSIS dari linknya:
       1. Muat langsung lewat URL YouTube Music (klien MUSIC yang andal).
-      2. yt-dlp: stream audio video yang persis, diputar via HTTP.
-      3. oEmbed + cari lewat YouTube Music (video persis dipakai kalau
+      2. Muat langsung lewat URL YouTube biasa (plugin memakai klien TV
+         yang sudah login via OAuth untuk lookup video by ID).
+      3. yt-dlp: stream audio video yang persis, diputar via HTTP.
+      4. oEmbed + cari lewat YouTube Music (video persis dipakai kalau
          ada di hasil pencarian, kalau tidak pakai hasil teratas).
     Playlist YouTube (URL mengandung list=): dimuat seluruhnya lewat
     Lavalink (maks. 100 lagu, sesuai README)."""
@@ -522,7 +524,26 @@ async def cari_track(query: str) -> list[wavelink.Playable]:
                         return [t]
                 except Exception as e:
                     print(f"[lavalink] muat YTM langsung gagal untuk '{vid}': {e}")
-            # 2. yt-dlp: stream video yang persis dari link.
+            # 2. Muat video yang persis lewat URL YouTube biasa.
+            #    Plugin YouTube Lavalink memakai klien TV (sudah login
+            #    via OAuth, refresh token sudah tersimpan) untuk lookup
+            #    video by ID. Diterima hanya kalau URI hasilnya
+            #    mengandung ID video yang diminta.
+            if vid:
+                try:
+                    hasil = await wavelink.Playable.search(query)
+                    daftar = _ke_daftar(hasil)
+                    if daftar and vid in (daftar[0].uri or ""):
+                        t = daftar[0]
+                        if info:
+                            t.extras.judul = info["judul"]
+                            t.extras.artis = info["artis"]
+                        # Kartu tetap menautkan ke video YouTube aslinya.
+                        t.extras.url = query
+                        return [t]
+                except Exception as e:
+                    print(f"[lavalink] muat URL YouTube langsung gagal untuk '{vid}': {e}")
+            # 3. yt-dlp: stream video yang persis dari link.
             stream = await stream_url_youtube(query)
             if stream:
                 try:
@@ -538,7 +559,7 @@ async def cari_track(query: str) -> list[wavelink.Playable]:
                         return [t]
                 except Exception as e:
                     print(f"[lavalink] stream yt-dlp gagal: {e}")
-            # 3. Fallback: oEmbed + YouTube Music.
+            # 4. Fallback: oEmbed + YouTube Music.
             q = info["judul_lengkap"] if info else None
             if q:
                 try:
