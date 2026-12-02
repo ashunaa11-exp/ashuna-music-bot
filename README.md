@@ -1,5 +1,7 @@
 # 🌙 ATHENIA
 
+**Undang bot ke server kamu:** https://discord.com/oauth2/authorize?client_id=1577162011429834864&permissions=36817984&scope=bot%20applications.commands
+
 Bot musik Discord: putar lagu dari **link Spotify**, **link YouTube**, atau **judul lagu**.
 Keterangan lagunya selalu tampil di channel — judul, artis, album, durasi, cover,
 yang minta lagu, dan isi antrean.
