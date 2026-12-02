@@ -28,10 +28,6 @@
 #   /ngomong <teks> - bot ngomong di voice channel (suara wanita, TTS)
 #   /playlist buat|tambah|putar|lihat|daftar|hapus|hapuslagu - playlist
 #             dengan nama sendiri (per server, disimpan di playlists.json)
-#   /serverstat - statistik server (anggota, channel, boost, dll)
-#   /welcome setup|off|test|status - pesan sambutan & perpisahan member
-#             (otomatis di channel #welcome kalau ada; butuh Server Members
-#             Intent di Developer Portal)
 #
 # Env (.env):
 #   DISCORD_TOKEN=...            (wajib)
@@ -765,144 +761,9 @@ async def ambil_spotify(jenis: str, sid: str) -> list[dict]:
     return []
 
 
-# ---------- Welcome & Goodbye ----------
-# Saat member masuk / keluar server, bot mengirim embed sambutan atau
-# perpisahan ke channel welcome. Channel tujuan: yang diatur lewat
-# /welcome setup, kalau tidak ada → cari channel teks bernama "welcome"
-# (mis. 👋・welcome). Kalau tidak ketemu, pesan tidak dikirim.
-# Config disimpan di welcome.json per server (guild).
-# CATATAN: filesystem Railway hilang setiap redeploy, jadi config ikut
-# hilang — tapi fitur tetap jalan karena ada auto-detect #welcome.
-# Event on_member_join / on_member_remove butuh "Server Members Intent"
-# yang diaktifkan di Developer Portal (Bot → Privileged Gateway Intents).
-WELCOME_FILE = os.getenv("WELCOME_FILE", "welcome.json")
-
-welcome_data: dict = {}
-
-
-def muat_welcome() -> dict:
-    try:
-        with open(WELCOME_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except FileNotFoundError:
-        return {}
-    except Exception as e:
-        print(f"[welcome] gagal muat {WELCOME_FILE}: {e}")
-        return {}
-
-
-def simpan_welcome() -> None:
-    try:
-        with open(WELCOME_FILE, "w", encoding="utf-8") as f:
-            json.dump(welcome_data, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"[welcome] gagal simpan {WELCOME_FILE}: {e}")
-
-
-def config_welcome(guild_id: int) -> dict:
-    """Config welcome per server. Default: aktif, channel auto-detect."""
-    return welcome_data.setdefault(str(guild_id), {"channel_id": None, "aktif": True})
-
-
-def _nama_channel_bersih(nama: str) -> str:
-    """'👋・welcome' -> 'welcome'; '📜・rules' -> 'rules'."""
-    s = nama.strip().lower()
-    return re.sub(r"^[^a-z0-9]+", "", s)
-
-
-def _cari_channel_nama(guild: discord.Guild, nama_target: str):
-    for ch in guild.text_channels:
-        if _nama_channel_bersih(ch.name) == nama_target:
-            return ch
-    return None
-
-
-def _channel_welcome(guild: discord.Guild):
-    """Channel tujuan pesan welcome/goodbye, atau None kalau fitur mati
-    atau tidak ada channel yang cocok."""
-    cfg = config_welcome(guild.id)
-    if not cfg.get("aktif", True):
-        return None
-    cid = cfg.get("channel_id")
-    if cid:
-        ch = guild.get_channel(cid)
-        if isinstance(ch, discord.TextChannel):
-            return ch
-        # Channel yang disimpan sudah tidak ada -> jatuh ke auto-detect.
-    return _cari_channel_nama(guild, "welcome")
-
-
-def embed_welcome(member: discord.Member) -> discord.Embed:
-    guild = member.guild
-    rules = _cari_channel_nama(guild, "rules")
-    deskripsi = (
-        f"{member.mention} baru saja bergabung~ 👋\n\n"
-        f"Selamat datang di **{guild.name}**! "
-    )
-    if rules:
-        deskripsi += f"Baca dulu {rules.mention} ya, biar betah. ♡"
-    else:
-        deskripsi += "Semoga betah di sini ya. ♡"
-    embed = discord.Embed(
-        title=f"👋 Selamat Datang di {guild.name}!",
-        description=deskripsi,
-        color=0xFFC800,
-    )
-    try:
-        embed.set_thumbnail(url=member.display_avatar.url)
-    except Exception:
-        pass
-    embed.add_field(name="👥 Member ke-", value=str(guild.member_count), inline=True)
-    if member.joined_at:
-        embed.add_field(name="📅 Bergabung", value=f"<t:{int(member.joined_at.timestamp())}:R>", inline=True)
-    embed.set_footer(text=f"ATHENIA • {guild.name}")
-    return embed
-
-
-def embed_goodbye(member: discord.Member) -> discord.Embed:
-    guild = member.guild
-    embed = discord.Embed(
-        title="👋 Selamat Tinggal",
-        description=f"**{member.display_name}** ({member}) telah meninggalkan **{guild.name}**. Semoga sukses di luar sana~",
-        color=0x808080,
-    )
-    try:
-        embed.set_thumbnail(url=member.display_avatar.url)
-    except Exception:
-        pass
-    embed.add_field(name="👥 Anggota sekarang", value=str(guild.member_count), inline=True)
-    embed.set_footer(text=f"ATHENIA • {guild.name}")
-    return embed
-
-
-async def _kirim_welcome(member: discord.Member) -> None:
-    ch = _channel_welcome(member.guild)
-    if ch is None:
-        return
-    try:
-        await ch.send(embed=embed_welcome(member))
-    except Exception as e:
-        print(f"[welcome] gagal kirim sambutan di {member.guild.id}: {e}")
-
-
-async def _kirim_goodbye(member: discord.Member) -> None:
-    ch = _channel_welcome(member.guild)
-    if ch is None:
-        return
-    try:
-        await ch.send(embed=embed_goodbye(member))
-    except Exception as e:
-        print(f"[welcome] gagal kirim perpisahan di {member.guild.id}: {e}")
-
-
-welcome_data = muat_welcome()
-
-
 # ---------- Bot ----------
 intents = discord.Intents.default()
 intents.voice_states = True
-intents.members = True  # WAJIB untuk on_member_join / on_member_remove
 bot = commands.Bot(command_prefix="!", intents=intents)
 
 
@@ -952,17 +813,6 @@ async def on_ready():
     await hubungkan_node()
     if not jaga_node.is_running():
         jaga_node.start()
-
-
-@bot.event
-async def on_member_join(member: discord.Member):
-    # Butuh Server Members Intent (intents.members + toggle di Portal).
-    await _kirim_welcome(member)
-
-
-@bot.event
-async def on_member_remove(member: discord.Member):
-    await _kirim_goodbye(member)
 
 
 @bot.event
@@ -1916,9 +1766,6 @@ def embed_bantuan() -> discord.Embed:
             "🎶 `/playlist hapus <nama>` • `/playlist hapuslagu <nama> <nomor>` — Hapus\n"
             "🎵 `/musiccard <nama> <lagu>` — Buat music card JPG (nama + lagu favorit + foto profil Discord)\n"
             "🔊 `/ngomong <teks>` — Bot ngomong di voice channel (suara wanita)\n"
-            "📊 `/serverstat` — Statistik server (anggota, channel, boost, dll)\n"
-            "👋 `/welcome setup [channel]` — Nyalakan sambutan & perpisahan member (default: #welcome)\n"
-            "👋 `/welcome off` • `/welcome status` • `/welcome test` — Matikan / lihat / coba pesan welcome\n"
             "❓ `/help` — Bantuan (sama seperti `/music`)\n\n"
             "Catatan: playlist disimpan di server bot, jadi ikut hilang kalau bot di-redeploy. "
             "Link Spotify dibaca infonya dari API Spotify, audionya "
@@ -1937,144 +1784,6 @@ async def music_help(interaction: discord.Interaction):
 @bot.tree.command(name="help", description="Bantuan — daftar semua command yang tersedia")
 async def help_command(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed_bantuan())
-
-
-@bot.tree.command(name="serverstat", description="Lihat statistik server ini (anggota, channel, boost, dll)")
-async def serverstat(interaction: discord.Interaction):
-    guild = interaction.guild
-    if guild is None:
-        await interaction.response.send_message(
-            "Perintah ini hanya bisa dipakai di dalam server~", ephemeral=True
-        )
-        return
-    pemilik = guild.owner.mention if guild.owner else f"<@{guild.owner_id}>"
-    dibuat = int(guild.created_at.timestamp())
-    teks = len(guild.text_channels)
-    suara = len(guild.voice_channels)
-    kategori = len(guild.categories)
-    di_voice = sum(len(ch.members) for ch in guild.voice_channels)
-    boost = guild.premium_subscription_count or 0
-    embed = discord.Embed(
-        title=f"📊 Statistik Server — {guild.name}",
-        color=0xFFC800,
-    )
-    if guild.icon:
-        embed.set_thumbnail(url=guild.icon.url)
-    embed.add_field(name="👑 Pemilik", value=pemilik, inline=True)
-    embed.add_field(name="🆔 ID Server", value=str(guild.id), inline=True)
-    embed.add_field(
-        name="📅 Dibuat",
-        value=f"<t:{dibuat}:F>\n(<t:{dibuat}:R>)",
-        inline=False,
-    )
-    embed.add_field(name="👥 Anggota", value=str(guild.member_count), inline=True)
-    embed.add_field(
-        name="💬 Channel",
-        value=f"{teks} teks • {suara} voice • {kategori} kategori",
-        inline=True,
-    )
-    embed.add_field(name="🎭 Role", value=str(len(guild.roles)), inline=True)
-    embed.add_field(name="😀 Emoji", value=str(len(guild.emojis)), inline=True)
-    embed.add_field(
-        name="🚀 Boost",
-        value=f"Level {guild.premium_tier} • {boost} boost",
-        inline=True,
-    )
-    embed.add_field(
-        name="🎙️ Sedang di Voice",
-        value=f"{di_voice} orang",
-        inline=True,
-    )
-    embed.set_footer(text="ATHENIA • /serverstat")
-    await interaction.response.send_message(embed=embed)
-
-
-# ---------- Welcome & Goodbye (command pengaturan) ----------
-welcome_group = app_commands.Group(name="welcome", description="Atur pesan sambutan & perpisahan member")
-
-
-@welcome_group.command(name="setup", description="Nyalakan welcome/goodbye & atur channel-nya (default: #welcome)")
-@app_commands.describe(channel="Channel tujuan pesan welcome/goodbye (kosongkan = pakai #welcome)")
-@app_commands.checks.has_permissions(manage_channels=True)
-async def welcome_setup(interaction: discord.Interaction, channel: discord.TextChannel | None = None):
-    guild = interaction.guild
-    if guild is None:
-        await interaction.response.send_message(
-            "Perintah ini hanya bisa dipakai di dalam server~", ephemeral=True
-        )
-        return
-    cfg = config_welcome(guild.id)
-    cfg["aktif"] = True
-    cfg["channel_id"] = channel.id if channel else None
-    simpan_welcome()
-    tujuan = _channel_welcome(guild)
-    if tujuan is None:
-        await interaction.response.send_message(
-            "✅ Welcome/goodbye dinyalakan, tapi tidak ada channel #welcome di server ini — "
-            "atur channelnya dengan `/welcome setup #nama-channel` ya.",
-            ephemeral=True,
-        )
-        return
-    await interaction.response.send_message(
-        f"✅ Welcome/goodbye dinyalakan~ Pesan sambutan & perpisahan akan dikirim ke {tujuan.mention}."
-    )
-
-
-@welcome_group.command(name="off", description="Matikan pesan welcome & goodbye")
-@app_commands.checks.has_permissions(manage_channels=True)
-async def welcome_off(interaction: discord.Interaction):
-    guild = interaction.guild
-    if guild is None:
-        await interaction.response.send_message(
-            "Perintah ini hanya bisa dipakai di dalam server~", ephemeral=True
-        )
-        return
-    cfg = config_welcome(guild.id)
-    cfg["aktif"] = False
-    simpan_welcome()
-    await interaction.response.send_message("🔕 Pesan welcome & goodbye dimatikan~")
-
-
-@welcome_group.command(name="status", description="Lihat pengaturan welcome/goodbye saat ini")
-async def welcome_status(interaction: discord.Interaction):
-    guild = interaction.guild
-    if guild is None:
-        await interaction.response.send_message(
-            "Perintah ini hanya bisa dipakai di dalam server~", ephemeral=True
-        )
-        return
-    cfg = config_welcome(guild.id)
-    tujuan = _channel_welcome(guild)
-    status = "🟢 Aktif" if cfg.get("aktif", True) else "🔴 Mati"
-    channel_txt = tujuan.mention if tujuan else "— (tidak ada channel #welcome)"
-    await interaction.response.send_message(
-        f"👋 **Welcome & Goodbye**\n{status}\n📍 Channel: {channel_txt}",
-        ephemeral=True,
-    )
-
-
-@welcome_group.command(name="test", description="Kirim contoh pesan welcome (seolah kamu baru bergabung)")
-async def welcome_test(interaction: discord.Interaction):
-    guild = interaction.guild
-    if guild is None or not isinstance(interaction.user, discord.Member):
-        await interaction.response.send_message(
-            "Perintah ini hanya bisa dipakai di dalam server~", ephemeral=True
-        )
-        return
-    tujuan = _channel_welcome(guild)
-    if tujuan is None:
-        await interaction.response.send_message(
-            "Tidak ada channel welcome — nyalakan dulu dengan `/welcome setup` atau buat channel #welcome.",
-            ephemeral=True,
-        )
-        return
-    await tujuan.send(embed=embed_welcome(interaction.user))
-    await interaction.response.send_message(
-        f"✅ Contoh pesan welcome dikirim ke {tujuan.mention}~", ephemeral=True
-    )
-
-
-bot.tree.add_command(welcome_group)
 
 
 # ---------- Music card (JPG ala kartu ID) ----------

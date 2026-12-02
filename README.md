@@ -55,11 +55,6 @@ menolak kalau pemilik app tidak berlangganan Premium, jadi jangan andalkan.
 | `/help` | Bantuan — daftar semua command yang tersedia (sama seperti `/music`) |
 | `/musiccard <nama> <lagu>` | Buat music card JPG ala kartu ID (nama + lagu favorit + foto profil Discord; opsional: artis, member lain) |
 | `/ngomong <teks>` | Bot ngomong di voice channel dengan suara wanita (TTS, maks. 500 karakter) |
-| `/serverstat` | Statistik server (pemilik, anggota, channel, role, emoji, boost, yang sedang di voice) |
-| `/welcome setup [channel]` | Nyalakan pesan sambutan & perpisahan member (default: channel #welcome) |
-| `/welcome off` | Matikan pesan welcome & goodbye |
-| `/welcome status` | Lihat pengaturan welcome/goodbye saat ini |
-| `/welcome test` | Kirim contoh pesan welcome (seolah kamu baru bergabung) |
 | `/playlist buat <nama>` | Buat playlist baru dengan nama sendiri (per server) |
 | `/playlist tambah <nama> <judul/link>` | Tambah lagu ke playlist (judul, link YouTube, atau link Spotify) |
 | `/playlist putar <nama>` | Putar semua lagu di playlist |
