@@ -21,10 +21,16 @@ Discord <-> Bot (main.py, wavelink) <-> Lavalink (Java, port 2333) <-> YouTube M
 ## Cara kerja Spotify
 
 Spotify tidak mengizinkan bot memutar audio langsung dari server mereka.
-Jadi bot memakai **API Spotify (gratis)** untuk membaca info lagu dari link
-(judul, artis, album, cover), lalu Lavalink memutar audio yang cocok
-dari YouTube Music.
+Jadi bot membaca info lagu dari link (judul, artis, album, cover) lewat
+**halaman embed publik Spotify** (`open.spotify.com/embed/...`) — cara ini
+tidak butuh API, Client ID/Secret, maupun akun Premium. Lalu Lavalink
+memutar audio yang cocok dari YouTube Music.
 Di telinga hasilnya sama, dan keterangan lagunya tetap dari Spotify.
+
+Batasan embed: playlist memberi maks. ~50 lagu; album hanya lagu
+pertamanya. Kalau embed gagal, bot fallback ke **Spotify Web API**
+(butuh `SPOTIFY_CLIENT_ID` + `SPOTIFY_CLIENT_SECRET`); sejak 2026 API itu
+menolak kalau pemilik app tidak berlangganan Premium, jadi jangan andalkan.
 
 ## Command
 
@@ -144,11 +150,12 @@ mulai. Riwayat direset saat `/stop` atau `/leave`.
    - Invite ke server: OAuth2 → URL Generator → scope `bot` +
      `applications.commands` → Bot Permissions: Connect, Speak, Send Messages,
      Embed Links, Use Slash Commands
-2. **Spotify API (gratis, untuk link Spotify)**:
+2. **Spotify API (opsional, hanya fallback untuk link Spotify)**:
    - https://developer.spotify.com/dashboard → Log in → Create app
    - Isi nama & deskripsi apa saja → salin **Client ID** dan **Client Secret**
-   - Tidak perlu Premium, tidak perlu bayar
-   - Tanpa ini, link Spotify tidak bisa dibaca — tapi link YouTube dan
+   - Sejak 2026 API ini menolak kalau pemilik app tidak berlangganan
+     Premium — link Spotify tetap jalan tanpa ini karena bot memakai
+     halaman embed publik Spotify; tanpa kredensial pun link YouTube dan
      pencarian judul lagu tetap jalan
 3. **Lavalink** (wajib — bot tidak bisa memutar tanpa ini):
    - Lokal: jalankan image resmi

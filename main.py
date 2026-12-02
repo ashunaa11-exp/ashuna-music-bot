@@ -35,14 +35,16 @@
 #
 # Env (.env):
 #   DISCORD_TOKEN=...            (wajib)
-#   SPOTIFY_CLIENT_ID=...        (opsional, tapi wajib kalau mau pakai link Spotify)
-#   SPOTIFY_CLIENT_SECRET=...    (opsional, idem)
+#   SPOTIFY_CLIENT_ID=...        (opsional; hanya fallback kalau halaman embed gagal)
+#   SPOTIFY_CLIENT_SECRET=...    (opsional; idem)
 #   LAVALINK_HOST=...            (default: lavalink.railway.internal)
 #   LAVALINK_PORT=...            (default: 2333)
 #   LAVALINK_PASSWORD=...        (default: ashuna-lavalink-pass)
 #
-# Spotify API gratis: https://developer.spotify.com/dashboard -> Create app ->
-# salin Client ID & Client Secret. Tidak perlu Premium, tidak perlu bayar.
+# Link Spotify (track/playlist/album) dibaca lewat halaman embed publik
+# Spotify (open.spotify.com/embed/...), jadi tidak butuh API maupun Premium.
+# Kredensial API di atas hanya dipakai sebagai fallback; sejak 2026 API itu
+# menolak kalau pemilik app tidak berlangganan Premium, jadi jangan andalkan.
 
 import asyncio
 import io
@@ -638,8 +640,92 @@ def spotify_ke_info(track: dict) -> dict:
     }
 
 
+async def ambil_spotify_embed(jenis: str, sid: str) -> list[dict]:
+    """Baca daftar lagu dari link Spotify lewat halaman embed publik.
+
+    Halaman embed (open.spotify.com/embed/...) memuat daftar lagunya di
+    dalam JSON, jadi tidak butuh API Spotify, Client ID/Secret, maupun akun
+    Premium. Batasan: playlist memberi maks. ~50 lagu; album hanya lagu
+    pertamanya (sisanya dimuat lewat JS di halaman itu).
+    """
+    url = f"https://open.spotify.com/embed/{jenis}/{sid}"
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                url,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"},
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as resp:
+                if resp.status != 200:
+                    print(f"[spotify-embed] HTTP {resp.status} untuk {jenis}/{sid}")
+                    return []
+                html = await resp.text()
+    except Exception as e:
+        print(f"[spotify-embed] gagal fetch {jenis}/{sid}: {e}")
+        return []
+    for m in re.finditer(r"<script[^>]*>(.*?)</script>", html, re.S):
+        s = m.group(1)
+        if '"entity"' not in s:
+            continue
+        try:
+            data = json.loads(s)
+            ent = data["props"]["pageProps"]["state"]["data"]["entity"]
+        except Exception:
+            continue
+        if not isinstance(ent, dict) or "type" not in ent:
+            continue
+        hasil: list[dict] = []
+        # Lagu satuan: entity-nya sendiri adalah lagunya.
+        if ent.get("type") == "track":
+            artis = ", ".join(
+                a.get("name", "") for a in ent.get("artists", [])
+            ) or "-"
+            judul = ent.get("title") or ent.get("name") or "?"
+            hasil.append({
+                "judul": judul,
+                "artis": artis,
+                "album": "",
+                "durasi": int(ent.get("duration", 0) // 1000),
+                "url": f"https://open.spotify.com/track/{sid}",
+                "thumbnail": "",
+                "query": f"{artis} - {judul}",
+            })
+            return hasil
+        # Playlist / album: daftar lagu ada di trackList.
+        cover = ""
+        try:
+            cover = ent.get("coverArt", {}).get("sources", [{}])[0].get("url", "")
+        except Exception:
+            cover = ""
+        for t in ent.get("trackList") or []:
+            artis = (t.get("subtitle") or "-").replace("\xa0", " ")
+            artis = re.sub(r"\s*,\s*", ", ", artis).strip() or "-"
+            judul = t.get("title", "?")
+            uri = t.get("uri", "")
+            tid = uri.rsplit(":", 1)[-1] if uri else ""
+            hasil.append({
+                "judul": judul,
+                "artis": artis,
+                "album": ent.get("name", "") if ent.get("type") == "album" else "",
+                "durasi": int(t.get("duration", 0) // 1000),
+                "url": f"https://open.spotify.com/track/{tid}" if tid else "",
+                "thumbnail": cover,
+                "query": f"{artis} - {judul}",
+            })
+        return hasil[:100]
+    return []
+
+
 async def ambil_spotify(jenis: str, sid: str) -> list[dict]:
-    """Kembalikan daftar info lagu dari link Spotify (track = 1 lagu)."""
+    """Kembalikan daftar info lagu dari link Spotify (track = 1 lagu).
+
+    Coba dulu lewat halaman embed publik (tanpa API, tanpa Premium).
+    Kalau embed kosong/gagal, fallback ke Spotify Web API (butuh
+    SPOTIFY_CLIENT_ID/SECRET + pemilik app berlangganan Premium).
+    """
+    hasil = await ambil_spotify_embed(jenis, sid)
+    if hasil:
+        return hasil
     if not SPOTIFY_OK:
         return []
     try:
@@ -1422,14 +1508,8 @@ async def play(interaction: discord.Interaction, masukan: str):
 
     m = SPOTIFY_RE.search(masukan)
     if m:
-        if not SPOTIFY_OK:
-            await interaction.followup.send(
-                "Link Spotify butuh kredensial API Spotify dulu~\n"
-                "Isi `SPOTIFY_CLIENT_ID` & `SPOTIFY_CLIENT_SECRET` di .env / Railway Variables "
-                "(gratis dari https://developer.spotify.com/dashboard), lalu restart bot. "
-                "Sementara itu kamu tetap bisa pakai link YouTube atau judul lagu. ♡"
-            )
-            return
+        # Link Spotify dibaca lewat halaman embed publik (tanpa API /
+        # Premium), jadi tidak perlu cek SPOTIFY_OK di sini.
         jenis, sid = m.group(1), m.group(2)
         info_sp = await ambil_spotify(jenis, sid)
         if not info_sp:
@@ -2636,12 +2716,8 @@ async def playlist_tambah(interaction: discord.Interaction, nama: str, lagu: str
     info_lagu: list[dict] = []
     m = SPOTIFY_RE.search(lagu)
     if m:
-        if not SPOTIFY_OK:
-            await interaction.followup.send(
-                "Link Spotify butuh kredensial API Spotify dulu~ (lihat /music)",
-                ephemeral=True,
-            )
-            return
+        # Link Spotify dibaca lewat halaman embed publik (tanpa API /
+        # Premium), jadi tidak perlu cek SPOTIFY_OK di sini.
         info_sp = await ambil_spotify(m.group(1), m.group(2))
         if not info_sp:
             await interaction.followup.send(
