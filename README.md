@@ -49,6 +49,7 @@ menolak kalau pemilik app tidak berlangganan Premium, jadi jangan andalkan.
 | `/efek` | Lihat efek audio yang sedang aktif |
 | `/cari <judul>` | Cari lagu, lalu pilih dari 5 hasil (judul + artis + durasi) |
 | `/autoplay` | Nyalakan/matikan autoplay (lanjut lagu mirip saat antrean habis) |
+| `/lirik [judul]` | Lihat lirik lagu yang sedang diputar, atau cari lirik lagu (sumber: LRCLIB, ada tombol pindah halaman) |
 | `/leave` | Bot keluar dari voice channel |
 | `/music` | Bantuan |
 | `/help` | Bantuan — daftar semua command yang tersedia (sama seperti `/music`) |

@@ -14,6 +14,7 @@
 #   /pause  - jeda    /resume - lanjutkan
 #   /queue  - lihat antrean lagu
 #   /nowplaying - info lagu yang sedang diputar
+#   /lirik [judul] - lihat lirik lagu yang sedang diputar / cari lirik (LRCLIB)
 #   /volume <0-100> - atur volume (berlaku langsung, juga saat lagu jalan)
 #   /8d /slowed /bassboost - efek audio (toggle)   /efek - lihat efek aktif
 #   Panel "Sedang Diputar" punya tombol interaktif (3 atas + 3 bawah):
@@ -1630,6 +1631,160 @@ async def nowplaying(interaction: discord.Interaction):
         await interaction.response.send_message("Tidak ada lagu yang sedang diputar~", ephemeral=True)
 
 
+# ---------- Lirik (LRCLIB) ----------
+# Lirik diambil dari LRCLIB (lrclib.net) — API gratis, tanpa API key.
+# /api/get?artist_name=...&track_name=... (cocok persis; 404 kalau tidak
+# ada) dan /api/search?track_name=...&artist_name=... (daftar hasil).
+# Lirik ditampilkan di embed dengan tombol Previous/Next karena lirik
+# biasanya lebih panjang dari batas embed Discord (4096 karakter).
+LRCLIB_GET = "https://lrclib.net/api/get"
+LRCLIB_CARI = "https://lrclib.net/api/search"
+LIRIK_MAKS_PER_HALAMAN = 3500
+
+
+async def ambil_lirik(artis: str | None, judul: str) -> dict | None:
+    """Ambil lirik dari LRCLIB. Kembalikan {"judul", "artis", "lirik"}
+    atau None kalau tidak ketemu / tidak ada liriknya."""
+    try:
+        async with aiohttp.ClientSession() as s:
+            # 1) Cocok persis (artis + judul).
+            params_get = {"track_name": judul}
+            if artis:
+                params_get["artist_name"] = artis
+            async with s.get(LRCLIB_GET, params=params_get,
+                             timeout=aiohttp.ClientTimeout(total=15)) as r:
+                if r.status == 200:
+                    d = await r.json()
+                    lirik = (d.get("plainLyrics") or "").strip()
+                    if lirik and not d.get("instrumental"):
+                        return {
+                            "judul": d.get("trackName") or judul,
+                            "artis": d.get("artistName") or (artis or ""),
+                            "lirik": lirik,
+                        }
+            # 2) Fallback: cari, ambil hasil pertama yang punya lirik.
+            params_cari = {"track_name": judul}
+            if artis:
+                params_cari["artist_name"] = artis
+            async with s.get(LRCLIB_CARI, params=params_cari,
+                             timeout=aiohttp.ClientTimeout(total=15)) as r:
+                if r.status == 200:
+                    hasil = await r.json()
+                    for d in hasil if isinstance(hasil, list) else []:
+                        lirik = (d.get("plainLyrics") or "").strip()
+                        if lirik and not d.get("instrumental"):
+                            return {
+                                "judul": d.get("trackName") or judul,
+                                "artis": d.get("artistName") or (artis or ""),
+                                "lirik": lirik,
+                            }
+    except Exception as e:
+        print(f"[lirik] gagal ambil lirik '{judul}': {e}")
+    return None
+
+
+def _bagi_lirik(lirik: str) -> list[str]:
+    """Potong lirik jadi beberapa halaman (maks ~3500 karakter per halaman),
+    dipotong di batas baris supaya tidak ada baris yang terbelah."""
+    halaman: list[str] = []
+    kini = ""
+    for baris in lirik.split("\n"):
+        tambah = baris + "\n"
+        if len(kini) + len(tambah) > LIRIK_MAKS_PER_HALAMAN and kini.strip():
+            halaman.append(kini.rstrip("\n"))
+            kini = ""
+        kini += tambah
+    if kini.strip():
+        halaman.append(kini.rstrip("\n"))
+    return halaman or ["(lirik kosong)"]
+
+
+class LirikView(discord.ui.View):
+    """Tombol Previous/Next untuk pindah halaman lirik. Hanya yang
+    memanggil /lirik yang bisa memakai tombolnya."""
+
+    def __init__(self, pemanggil_id: int, judul: str, artis: str, halaman: list[str]):
+        super().__init__(timeout=300)
+        self.pemanggil_id = pemanggil_id
+        self.judul = judul
+        self.artis = artis
+        self.halaman = halaman
+        self.indeks = 0
+
+    def embed_halaman(self) -> discord.Embed:
+        judul_tampil = self.judul
+        if self.artis:
+            judul_tampil += f" — {self.artis}"
+        embed = discord.Embed(
+            title=f"🎵 Lirik — {judul_tampil}",
+            description=self.halaman[self.indeks],
+            color=0xFFC800,
+        )
+        embed.set_footer(
+            text=f"ATHENIA • Halaman {self.indeks + 1} dari {len(self.halaman)} • Sumber: LRCLIB"
+        )
+        return embed
+
+    async def _ganti(self, interaction: discord.Interaction, delta: int):
+        if interaction.user.id != self.pemanggil_id:
+            await interaction.response.send_message(
+                "Tombol ini hanya untuk yang memanggil /lirik ya~", ephemeral=True
+            )
+            return
+        self.indeks = (self.indeks + delta) % len(self.halaman)
+        await interaction.response.edit_message(embed=self.embed_halaman(), view=self)
+
+    @discord.ui.button(label="◀ Previous", style=discord.ButtonStyle.primary)
+    async def tombol_sebelumnya(self, interaction: discord.Interaction, _):
+        await self._ganti(interaction, -1)
+
+    @discord.ui.button(label="Next ▶", style=discord.ButtonStyle.primary)
+    async def tombol_berikutnya(self, interaction: discord.Interaction, _):
+        await self._ganti(interaction, 1)
+
+
+@bot.tree.command(name="lirik", description="Lihat lirik lagu yang sedang diputar atau cari lirik lagu")
+@app_commands.describe(judul="Judul lagu (kosongkan = lirik lagu yang sedang diputar; bisa 'Artis - Judul')")
+async def lirik(interaction: discord.Interaction, judul: str | None = None):
+    artis = None
+    if judul:
+        judul = judul.strip()
+        if " - " in judul:
+            artis, judul = [b.strip() for b in judul.split(" - ", 1)]
+        if not judul:
+            await interaction.response.send_message(
+                "Judul lagunya kosong — coba `/lirik Faded` atau `/lirik Alan Walker - Faded` ya~",
+                ephemeral=True,
+            )
+            return
+    else:
+        player = get_player(interaction.guild)
+        track = player.current if player and (player.playing or player.paused) else None
+        if not track:
+            await interaction.response.send_message(
+                "Tidak ada lagu yang sedang diputar — putar lagu dulu dengan /play, "
+                "atau ketik judulnya, misal `/lirik Faded` ya~",
+                ephemeral=True,
+            )
+            return
+        info = info_track(track)
+        judul = info["judul"]
+        artis = info["artis"] or None
+    await interaction.response.defer()
+    hasil = await ambil_lirik(artis, judul)
+    if not hasil:
+        nama = f"{artis} - {judul}" if artis else judul
+        await interaction.followup.send(
+            f"Lirik untuk **{nama}** tidak ditemukan — mungkin lagunya instrumental "
+            "atau belum ada di database lirik ya.",
+            ephemeral=True,
+        )
+        return
+    halaman = _bagi_lirik(hasil["lirik"])
+    view = LirikView(interaction.user.id, hasil["judul"], hasil["artis"], halaman)
+    await interaction.followup.send(embed=view.embed_halaman(), view=view)
+
+
 @bot.tree.command(name="volume", description="Atur volume bot (0-100)")
 @app_commands.describe(level="Volume 0 sampai 100")
 async def volume(interaction: discord.Interaction, level: int):
@@ -1744,6 +1899,7 @@ def embed_bantuan() -> discord.Embed:
             "🎧 `/efek` — Lihat efek audio yang sedang aktif\n"
             "🔍 `/cari <judul>` — Cari lagu, lalu pilih dari hasil (judul + artis)\n"
             "🔁 `/autoplay` — Nyalakan/matikan autoplay (lanjut lagu mirip saat antrean habis)\n"
+            "🎵 `/lirik [judul]` — Lihat lirik lagu yang sedang diputar / cari lirik\n"
             "🎛️ Panel *Sedang Diputar* punya tombol (3 atas + 3 bawah): ◀◀ Previous, ❚❚ Pause, ▶ Resume, ▶▶ Next, ↻ Loop, ⇄ Shuffle — biru saat idle, hijau saat aktif\n"
             "👋 `/leave` — Keluar dari voice\n"
             "🎶 `/playlist buat <nama>` — Buat playlist dengan nama sendiri\n"
