@@ -1677,6 +1677,7 @@ def embed_bantuan() -> discord.Embed:
             "🎶 `/playlist hapus <nama>` • `/playlist hapuslagu <nama> <nomor>` — Hapus\n"
             "🎵 `/musiccard <nama> <lagu>` — Buat music card JPG (nama + lagu favorit + foto profil Discord)\n"
             "🔊 `/ngomong <teks>` — Bot ngomong di voice channel (suara wanita)\n"
+            "📊 `/serverstat` — Statistik server (anggota, channel, boost, dll)\n"
             "❓ `/help` — Bantuan (sama seperti `/music`)\n\n"
             "Catatan: playlist disimpan di server bot, jadi ikut hilang kalau bot di-redeploy. "
             "Link Spotify dibaca infonya dari API Spotify, audionya "
@@ -1695,6 +1696,56 @@ async def music_help(interaction: discord.Interaction):
 @bot.tree.command(name="help", description="Bantuan — daftar semua command yang tersedia")
 async def help_command(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed_bantuan())
+
+
+@bot.tree.command(name="serverstat", description="Lihat statistik server ini (anggota, channel, boost, dll)")
+async def serverstat(interaction: discord.Interaction):
+    guild = interaction.guild
+    if guild is None:
+        await interaction.response.send_message(
+            "Perintah ini hanya bisa dipakai di dalam server~", ephemeral=True
+        )
+        return
+    pemilik = guild.owner.mention if guild.owner else f"<@{guild.owner_id}>"
+    dibuat = int(guild.created_at.timestamp())
+    teks = len(guild.text_channels)
+    suara = len(guild.voice_channels)
+    kategori = len(guild.categories)
+    di_voice = sum(len(ch.members) for ch in guild.voice_channels)
+    boost = guild.premium_subscription_count or 0
+    embed = discord.Embed(
+        title=f"📊 Statistik Server — {guild.name}",
+        color=0xFFC800,
+    )
+    if guild.icon:
+        embed.set_thumbnail(url=guild.icon.url)
+    embed.add_field(name="👑 Pemilik", value=pemilik, inline=True)
+    embed.add_field(name="🆔 ID Server", value=str(guild.id), inline=True)
+    embed.add_field(
+        name="📅 Dibuat",
+        value=f"<t:{dibuat}:F>\n(<t:{dibuat}:R>)",
+        inline=False,
+    )
+    embed.add_field(name="👥 Anggota", value=str(guild.member_count), inline=True)
+    embed.add_field(
+        name="💬 Channel",
+        value=f"{teks} teks • {suara} voice • {kategori} kategori",
+        inline=True,
+    )
+    embed.add_field(name="🎭 Role", value=str(len(guild.roles)), inline=True)
+    embed.add_field(name="😀 Emoji", value=str(len(guild.emojis)), inline=True)
+    embed.add_field(
+        name="🚀 Boost",
+        value=f"Level {guild.premium_tier} • {boost} boost",
+        inline=True,
+    )
+    embed.add_field(
+        name="🎙️ Sedang di Voice",
+        value=f"{di_voice} orang",
+        inline=True,
+    )
+    embed.set_footer(text="ATHENIA • /serverstat")
+    await interaction.response.send_message(embed=embed)
 
 
 # ---------- Music card (JPG ala kartu ID) ----------
