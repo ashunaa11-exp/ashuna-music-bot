@@ -263,6 +263,18 @@ def format_durasi(detik: int) -> str:
     return f"{menit}:{dtk:02d}"
 
 
+def format_durasi_total(detik: int) -> str:
+    """Durasi total playlist, gaya '51m 14s' / '1h 5m 14s'."""
+    detik = int(detik or 0)
+    jam, sisa = divmod(detik, 3600)
+    menit, dtk = divmod(sisa, 60)
+    if jam:
+        return f"{jam}h {menit}m {dtk}s"
+    if menit:
+        return f"{menit}m {dtk}s"
+    return f"{dtk}s"
+
+
 # ---------- Info lagu ----------
 def info_track(track: wavelink.Playable) -> dict:
     """Judul/artis/album/cover diambil dari extras dulu (diisi saat lagu
@@ -476,7 +488,7 @@ async def stream_url_youtube(video_url: str) -> str | None:
     return await asyncio.to_thread(_jalankan)
 
 
-async def cari_track(query: str) -> list[wavelink.Playable]:
+async def cari_track(query: str) -> tuple[list[wavelink.Playable], str | None]:
     """Cari lagu di Lavalink. Sumber utama sekarang YouTube Music.
     Judul lagu: dicari langsung lewat YouTube Music (SoundCloud di
     Lavalink sedang rusak — "Did not detect any supported formats").
@@ -497,7 +509,12 @@ async def cari_track(query: str) -> list[wavelink.Playable]:
                     hasil = await wavelink.Playable.search(query)
                     daftar = _ke_daftar(hasil)
                     if daftar:
-                        return daftar
+                        nama_pl = (
+                            hasil.name
+                            if isinstance(hasil, wavelink.Playlist) and hasil.name
+                            else None
+                        )
+                        return daftar, nama_pl
                 except Exception as e:
                     print(f"[lavalink] playlist YouTube gagal untuk '{query}': {e}")
                 # Gagal muat playlist — lanjut ke logika video tunggal
@@ -518,7 +535,7 @@ async def cari_track(query: str) -> list[wavelink.Playable]:
                             t.extras.artis = info["artis"]
                         # Kartu tetap menautkan ke video YouTube aslinya.
                         t.extras.url = query
-                        return [t]
+                        return [t], None
                 except Exception as e:
                     print(f"[lavalink] muat YTM langsung gagal untuk '{vid}': {e}")
             # 2. Muat video yang persis lewat URL YouTube biasa.
@@ -537,7 +554,7 @@ async def cari_track(query: str) -> list[wavelink.Playable]:
                             t.extras.artis = info["artis"]
                         # Kartu tetap menautkan ke video YouTube aslinya.
                         t.extras.url = query
-                        return [t]
+                        return [t], None
                 except Exception as e:
                     print(f"[lavalink] muat URL YouTube langsung gagal untuk '{vid}': {e}")
             # 3. yt-dlp: stream video yang persis dari link.
@@ -553,7 +570,7 @@ async def cari_track(query: str) -> list[wavelink.Playable]:
                             t.extras.artis = info["artis"]
                         # Kartu tetap menautkan ke video YouTube aslinya.
                         t.extras.url = query
-                        return [t]
+                        return [t], None
                 except Exception as e:
                     print(f"[lavalink] stream yt-dlp gagal: {e}")
             # 4. Fallback: oEmbed + YouTube Music.
@@ -568,16 +585,16 @@ async def cari_track(query: str) -> list[wavelink.Playable]:
                         if vid:
                             for t in daftar:
                                 if vid in (t.uri or ""):
-                                    return [t]
+                                    return [t], None
                         # Video persis dari link tidak ada di hasil
                         # pencarian — pakai hasil teratas saja, JANGAN
                         # seluruh daftar (satu link = satu lagu, bukan 20).
-                        return [daftar[0]]
+                        return [daftar[0]], None
                 except Exception as e:
                     print(f"[lavalink] YouTube Music gagal untuk '{q}': {e}")
             # Fallback terakhir: kirim URL mentah (perilaku lama).
             hasil = await wavelink.Playable.search(query)
-            return _ke_daftar(hasil)
+            return _ke_daftar(hasil), None
         if URL_RE.match(query):
             hasil = await wavelink.Playable.search(query)
         else:
@@ -585,10 +602,10 @@ async def cari_track(query: str) -> list[wavelink.Playable]:
             hasil = await wavelink.Playable.search(
                 query, source=wavelink.TrackSource.YouTubeMusic
             )
-        return _ke_daftar(hasil)
+        return _ke_daftar(hasil), None
     except Exception as e:
         print(f"[lavalink] gagal cari '{query}': {e}")
-        return []
+        return [], None
 
 
 def _ke_daftar(hasil: wavelink.Search) -> list[wavelink.Playable]:
@@ -606,7 +623,7 @@ async def cari_banyak(queries: list[str]) -> list[wavelink.Playable | None]:
 
     async def satu(q: str):
         async with sem:
-            daftar = await cari_track(q)
+            daftar, _ = await cari_track(q)
             return daftar[0] if daftar else None
 
     return await asyncio.gather(*(satu(q) for q in queries))
@@ -631,7 +648,7 @@ def spotify_ke_info(track: dict) -> dict:
     }
 
 
-async def ambil_spotify_embed(jenis: str, sid: str) -> list[dict]:
+async def ambil_spotify_embed(jenis: str, sid: str) -> tuple[list[dict], str, str]:
     """Baca daftar lagu dari link Spotify lewat halaman embed publik.
 
     Halaman embed (open.spotify.com/embed/...) memuat daftar lagunya di
@@ -649,11 +666,11 @@ async def ambil_spotify_embed(jenis: str, sid: str) -> list[dict]:
             ) as resp:
                 if resp.status != 200:
                     print(f"[spotify-embed] HTTP {resp.status} untuk {jenis}/{sid}")
-                    return []
+                    return [], "", ""
                 html = await resp.text()
     except Exception as e:
         print(f"[spotify-embed] gagal fetch {jenis}/{sid}: {e}")
-        return []
+        return [], "", ""
     for m in re.finditer(r"<script[^>]*>(.*?)</script>", html, re.S):
         s = m.group(1)
         if '"entity"' not in s:
@@ -681,8 +698,9 @@ async def ambil_spotify_embed(jenis: str, sid: str) -> list[dict]:
                 "thumbnail": "",
                 "query": f"{artis} - {judul}",
             })
-            return hasil
+            return hasil, "", ""
         # Playlist / album: daftar lagu ada di trackList.
+        nama_pl = ent.get("name", "") or ""
         cover = ""
         try:
             cover = ent.get("coverArt", {}).get("sources", [{}])[0].get("url", "")
@@ -703,33 +721,41 @@ async def ambil_spotify_embed(jenis: str, sid: str) -> list[dict]:
                 "thumbnail": cover,
                 "query": f"{artis} - {judul}",
             })
-        return hasil[:100]
-    return []
+        return hasil[:100], nama_pl, cover
+    return [], "", ""
 
 
-async def ambil_spotify(jenis: str, sid: str) -> list[dict]:
-    """Kembalikan daftar info lagu dari link Spotify (track = 1 lagu).
+async def ambil_spotify(jenis: str, sid: str) -> tuple[list[dict], str, str]:
+    """Kembalikan (daftar info lagu, nama playlist/album, cover) dari link
+    Spotify (track = 1 lagu, nama/cover kosong).
 
     Coba dulu lewat halaman embed publik (tanpa API, tanpa Premium).
     Kalau embed kosong/gagal, fallback ke Spotify Web API (butuh
     SPOTIFY_CLIENT_ID/SECRET + pemilik app berlangganan Premium).
     """
-    hasil = await ambil_spotify_embed(jenis, sid)
+    hasil, nama_pl, cover = await ambil_spotify_embed(jenis, sid)
     if hasil:
-        return hasil
+        return hasil, nama_pl, cover
     if not SPOTIFY_OK:
-        return []
+        return [], "", ""
     try:
         if jenis == "track":
             track = await asyncio.to_thread(sp.track, sid)
-            return [spotify_ke_info(track)]
+            return [spotify_ke_info(track)], "", ""
         if jenis == "album":
             album = await asyncio.to_thread(sp.album, sid)
+            nama = album.get("name", "") or ""
+            imgs = album.get("images", []) or []
+            cover = imgs[0].get("url", "") if imgs else ""
             return [
                 spotify_ke_info(t)
                 for t in album.get("tracks", {}).get("items", [])
-            ][:100]
+            ][:100], nama, cover
         if jenis == "playlist":
+            pl = await asyncio.to_thread(sp.playlist, sid)
+            nama = pl.get("name", "") or ""
+            imgs = pl.get("images", []) or []
+            cover = imgs[0].get("url", "") if imgs else ""
             hasil: list[dict] = []
             offset = 0
             while len(hasil) < 100:
@@ -746,10 +772,10 @@ async def ambil_spotify(jenis: str, sid: str) -> list[dict]:
                 offset += len(items)
                 if len(items) < 100:
                     break
-            return hasil[:100]
+            return hasil[:100], nama, cover
     except Exception as e:
         print(f"[spotify] gagal ambil {jenis}: {e}")
-    return []
+    return [], "", ""
 
 
 # ---------- Bot ----------
@@ -929,7 +955,7 @@ async def _autoplay_lanjut(
     queries = ([artis] if artis and artis != "-" else []) + ([judul] if judul else [])
     for query in queries:
         try:
-            daftar = await cari_track(query)
+            daftar, _ = await cari_track(query)
         except Exception as e:
             print(f"[autoplay] gagal cari '{query}': {e}")
             continue
@@ -1360,19 +1386,27 @@ async def play(interaction: discord.Interaction, masukan: str):
     requester_id = interaction.user.id
     tracks: list[wavelink.Playable] = []
     total = 0
+    # Metadata playlist (diisi cabang Spotify / YouTube di bawah; kosong
+    # kalau bukan playlist). Dipakai embed "Added Playlist".
+    nama_pl: str | None = None
+    cover_pl = ""
+    url_pl = ""
+    durasi_total = 0
 
     m = SPOTIFY_RE.search(masukan)
     if m:
         # Link Spotify dibaca lewat halaman embed publik (tanpa API /
         # Premium), jadi tidak perlu cek SPOTIFY_OK di sini.
         jenis, sid = m.group(1), m.group(2)
-        info_sp = await ambil_spotify(jenis, sid)
+        info_sp, nama_pl, cover_pl = await ambil_spotify(jenis, sid)
+        url_pl = f"https://open.spotify.com/{jenis}/{sid}"
         if not info_sp:
             await interaction.followup.send(
                 "Hmm, link Spotify-nya tidak bisa dibaca. Coba link track / playlist / album lain ya."
             )
             return
         total = len(info_sp)
+        durasi_total = sum(int(x.get("durasi", 0) or 0) for x in info_sp)
         hasil_cari = await cari_banyak([x["query"] for x in info_sp])
         for info, t in zip(info_sp, hasil_cari):
             if not t:
@@ -1391,7 +1425,8 @@ async def play(interaction: discord.Interaction, masukan: str):
             return
     elif YOUTUBE_RE.search(masukan) or URL_RE.match(masukan):
         # Link langsung (YouTube / SoundCloud / lainnya) — Lavalink yang resolve.
-        daftar = await cari_track(masukan)
+        daftar, nama_pl = await cari_track(masukan)
+        url_pl = masukan
         if not daftar:
             await interaction.followup.send(
                 "Link-nya tidak bisa dibuka — mungkin sumbernya sedang memblokir "
@@ -1399,6 +1434,9 @@ async def play(interaction: discord.Interaction, masukan: str):
             )
             return
         daftar = daftar[:100]
+        durasi_total = sum(
+            (t.length // 1000) if getattr(t, "length", 0) else 0 for t in daftar
+        )
         sumber_link = (
             "youtube_music" if YOUTUBE_RE.search(masukan)
             else ("soundcloud" if "soundcloud.com" in masukan else "search")
@@ -1408,7 +1446,7 @@ async def play(interaction: discord.Interaction, masukan: str):
         tracks = daftar
         total = len(tracks)
     else:
-        daftar = await cari_track(masukan)
+        daftar, _ = await cari_track(masukan)
         if not daftar:
             await interaction.followup.send(
                 f"Tidak ketemu audio untuk \"{masukan}\" di YouTube Music. "
@@ -1445,11 +1483,37 @@ async def play(interaction: discord.Interaction, masukan: str):
                 f"Memutar **{info['judul']}** — {info['artis']}~"
             )
     else:
+        # Playlist (link YouTube / Spotify, >1 lagu): embed "Added Playlist"
+        # seperti bot referensi — nama playlist, jumlah lagu, requestor,
+        # durasi total, cover = cover playlist (Spotify) atau artwork lagu
+        # pertama (YouTube, sama seperti thumbnail playlist di YouTube).
+        # Tanpa emoji (sesuai preferensi pengguna). Setelah embed ini, kartu
+        # "Now Playing" muncul terpisah dengan cover lagu yang sedang diputar.
         tambahan = f" ({total - len(tracks)} tidak ketemu)" if total > len(tracks) else ""
-        await interaction.followup.send(
-            f"Menambahkan **{len(tracks)} lagu** ke antrean~{tambahan} "
-            f"({info_track(tracks[0])['judul']} dkk.)"
+        info_pertama = info_track(tracks[0])
+        if not cover_pl:
+            cover_pl = info_pertama["thumbnail"]
+        nama_tampil = nama_pl or "Playlist"
+        judul_pl = (
+            f"[{nama_tampil}]({url_pl})" if url_pl else f"**{nama_tampil}**"
         )
+        embed = discord.Embed(
+            title="Added Playlist",
+            description=(
+                f"Added playlist {judul_pl} with **{len(tracks)}** tracks "
+                f"to the queue.{tambahan}"
+            ),
+            color=discord.Color.from_rgb(255, 255, 255),
+        )
+        embed.set_footer(
+            text=(
+                f"Requestor : {interaction.user.name} • "
+                f"Duration : {format_durasi_total(durasi_total)}"
+            )
+        )
+        if cover_pl:
+            embed.set_thumbnail(url=cover_pl)
+        await interaction.followup.send(embed=embed)
 
 
 # ---------- /cari: cari lagu lalu pilih dari hasil (judul + artis) ----------
@@ -1552,7 +1616,7 @@ async def cari(interaction: discord.Interaction, kata: str):
             ephemeral=True,
         )
         return
-    daftar = await cari_track(kata)
+    daftar, _ = await cari_track(kata)
     if not daftar:
         await interaction.followup.send(
             f"Tidak ketemu audio untuk \"{kata}\" di YouTube Music. "
@@ -2298,7 +2362,7 @@ async def _buat_track_tts(teks: str, requester_id: int) -> list:
                 _rapikan_teks_tts(teks), TTS_VOICE, pitch=TTS_PITCH, rate=TTS_RATE
             ).save(path)
             url = f"{_tts_base_url()}/tts/{nama_file}"
-            daftar = await cari_track(url)
+            daftar, _ = await cari_track(url)
             if daftar:
                 t = daftar[0]
                 isi_extras(
@@ -2320,7 +2384,7 @@ async def _buat_track_tts(teks: str, requester_id: int) -> list:
     tracks = []
     for pot in _bagi_teks_tts(_rapikan_teks_tts(teks)):
         try:
-            daftar = await cari_track(_url_tts(pot))
+            daftar, _ = await cari_track(_url_tts(pot))
         except Exception:
             continue
         if not daftar:
@@ -2545,7 +2609,7 @@ async def playlist_tambah(interaction: discord.Interaction, nama: str, lagu: str
     if m:
         # Link Spotify dibaca lewat halaman embed publik (tanpa API /
         # Premium), jadi tidak perlu cek SPOTIFY_OK di sini.
-        info_sp = await ambil_spotify(m.group(1), m.group(2))
+        info_sp, _, _ = await ambil_spotify(m.group(1), m.group(2))
         if not info_sp:
             await interaction.followup.send(
                 "Hmm, link Spotify-nya tidak bisa dibaca. Coba link lain ya."
@@ -2564,7 +2628,7 @@ async def playlist_tambah(interaction: discord.Interaction, nama: str, lagu: str
                 "url": info["url"],
             })
     else:
-        daftar = await cari_track(lagu)
+        daftar, _ = await cari_track(lagu)
         if not daftar:
             await interaction.followup.send(
                 f"Tidak ketemu audio untuk \"{lagu}\" — coba judul/link lain ya~"
