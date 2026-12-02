@@ -718,7 +718,15 @@ async def ambil_spotify_embed(jenis: str, sid: str) -> tuple[list[dict], str, st
                 "album": ent.get("name", "") if ent.get("type") == "album" else "",
                 "durasi": int(t.get("duration", 0) // 1000),
                 "url": f"https://open.spotify.com/track/{tid}" if tid else "",
-                "thumbnail": cover,
+                # JANGAN isi thumbnail dengan cover playlist — halaman embed
+                # tidak memberi cover per lagu, dan kalau cover playlist
+                # dipakai di sini, kartu "Now Playing" ikut menampilkan
+                # cover playlist (kolase) bukan cover lagu yang diputar.
+                # Kosongkan supaya info_track() jatuh ke track.artwork
+                # (cover lagu asli dari YouTube Music). Cover playlist tetap
+                # dikembalikan terpisah sebagai `cover` untuk embed
+                # "Added Playlist".
+                "thumbnail": "",
                 "query": f"{artis} - {judul}",
             })
         return hasil[:100], nama_pl, cover
