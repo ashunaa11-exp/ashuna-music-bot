@@ -55,6 +55,8 @@ menolak kalau pemilik app tidak berlangganan Premium, jadi jangan andalkan.
 | `/help` | Bantuan — daftar semua command yang tersedia (sama seperti `/music`) |
 | `/musiccard <nama> <lagu> [artis] [untuk] [spotify] [playlist]` | Buat music card JPG ala kartu ID (nama + lagu favorit + foto profil Discord; opsional: artis, member lain, QR link Spotify, nama playlist) |
 | `/ngomong <teks>` | Bot ngomong di voice channel dengan suara wanita (TTS, maks. 500 karakter) |
+| `/chat <pesan>` | Ngobrol dengan ATHENIA (AI Gemini gratis; persona: tengil, clingy, blak-blakan; maks. 500 karakter) |
+| `/lupa` | Hapus ingatan obrolanmu dengan ATHENIA |
 | `/playlist buat <nama>` | Buat playlist baru dengan nama sendiri (per server) |
 | `/playlist tambah <nama> <judul/link>` | Tambah lagu ke playlist (judul, link YouTube, atau link Spotify) |
 | `/playlist putar <nama>` | Putar semua lagu di playlist |
@@ -102,6 +104,22 @@ lalu keluar sendiri setelah selesai; kalau ada lagu yang sedang jalan,
 bot ngomong setelah lagu itu selesai. Potongan TTS tidak memunculkan
 kartu "Sedang Diputar", tidak masuk riwayat Previous, dan tidak mengubah
 status voice channel.
+
+## Chat AI (`/chat`)
+
+`/chat <pesan>` (maks. 500 karakter) membuat ATHENIA ngobrol denganmu
+seperti teman chat — bukan cuma musik lagi. Otaknya **Google Gemini
+(gratis, model `gemini-1.5-flash`)**, dengan persona yang diminta Dika:
+**tengil** (suka ngeledek dengan cara lucu), **clingy** (nempel banget,
+pengen terus diajak ngobrol, protes manja kalau ditinggal), dan
+**blak-blakan** (ngomong apa adanya tanpa basa-basi). ATHENIA mengingat
+12 pesan terakhir per user supaya obrolan nyambung; `/lupa` menghapus
+ingatan itu. Ada jeda minimal 3 detik antar `/chat` per user supaya
+kuota gratis Gemini hemat. API key didapat gratis dari
+https://aistudio.google.com (Get API key → Create API key), lalu
+disimpan sebagai variable `GEMINI_API_KEY` di Railway. Kalau key belum
+dipasang, `/chat` membalas pesan bahwa key belum ada — fitur musik
+tetap jalan normal.
 
 `/play` menerima:
 - Link **track Spotify** — 1 lagu
@@ -178,7 +196,8 @@ Dua service dalam satu project:
    `Dockerfile` di root repo. Variables: `DISCORD_TOKEN`,
    `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`,
    `LAVALINK_HOST=lavalink.railway.internal`, `LAVALINK_PORT=2333`,
-   `LAVALINK_PASSWORD=<sama dengan service Lavalink>`.
+   `LAVALINK_PASSWORD=<sama dengan service Lavalink>`,
+   `GEMINI_API_KEY=<key gratis dari Google AI Studio, untuk /chat>`.
 2. **Lavalink** (service baru bernama `lavalink`):
    Source repo yang sama, **Root Directory = `lavalink/`** (pakai
    `lavalink/Dockerfile` + `lavalink/application.yml`).

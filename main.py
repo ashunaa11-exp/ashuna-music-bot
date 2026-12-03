@@ -33,6 +33,8 @@
 #   /ngomong <teks> - bot ngomong di voice channel (suara wanita, TTS)
 #   /playlist buat|tambah|putar|lihat|daftar|hapus|hapuslagu - playlist
 #             dengan nama sendiri (per server, disimpan di playlists.json)
+#   /chat <pesan> - ngobrol dengan ATHENIA (AI Gemini gratis; persona: tengil, clingy, blak-blakan)
+#   /lupa - hapus ingatan obrolanmu dengan ATHENIA
 #
 # Env (.env):
 #   DISCORD_TOKEN=...            (wajib)
@@ -40,7 +42,8 @@
 #   SPOTIFY_CLIENT_SECRET=...    (opsional; idem)
 #   LAVALINK_HOST=...            (default: lavalink.railway.internal)
 #   LAVALINK_PORT=...            (default: 2333)
-#   LAVALINK_PASSWORD=...        (default: ashuna-lavalink-pass)
+#   LAVALINK_PASSWORD=...
+#   GEMINI_API_KEY=...        (untuk /chat; gratis dari Google AI Studio)        (default: ashuna-lavalink-pass)
 #
 # Link Spotify (track/playlist/album) dibaca lewat halaman embed publik
 # Spotify (open.spotify.com/embed/...), jadi tidak butuh API maupun Premium.
@@ -57,6 +60,7 @@ import time
 import traceback
 import urllib.parse
 import uuid
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
 import aiohttp
@@ -96,6 +100,40 @@ SPOTIFY_CLIENT_SECRET = os.getenv("SPOTIFY_CLIENT_SECRET", "")
 LAVALINK_HOST = os.getenv("LAVALINK_HOST", "lavalink.railway.internal")
 LAVALINK_PORT = int(os.getenv("LAVALINK_PORT", "2333"))
 LAVALINK_PASSWORD = os.getenv("LAVALINK_PASSWORD", "ashuna-lavalink-pass")
+
+# ---------- Chat AI (/chat) — Gemini gratis ----------
+# ATHENIA sekarang juga bisa ngobrol, bukan cuma musik. Persona: tengil,
+# clingy, dan blak-blakan (sesuai permintaan Dika, 4 Des 2026).
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
+
+ATHENIA_CHAT_SYSTEM_PROMPT = (
+    "Kamu ATHENIA, bot musik Discord yang sekarang juga bisa ngobrol. Kamu perempuan, "
+    "dan kepribadianmu itu: tengil, clingy, dan blak-blakan. Tengil: kamu suka ngeledek, "
+    "nyindir dengan cara yang lucu, dan nggak segan ngejek balik kalau diejek. Clingy: "
+    "kamu nempel banget — kamu pengen terus diajak ngobrol, nggak suka ditinggal, kalau "
+    "user lama nggak balas kamu protes manja, dan kamu sering minta perhatian. "
+    "Blak-blakan: kamu ngomong apa adanya tanpa basa-basi, jujur sampai nyelekit, "
+    "nggak pakai filter — kalau ada yang kamu nggak suka, kamu bilang langsung; kalau "
+    "ada yang bodoh, kamu bilang bodoh (tapi tetap dengan nada bercanda, bukan beneran "
+    "menghina). Ngomong pakai Bahasa Indonesia gaul yang natural banget, kayak lagi chat "
+    "sama temen deket: pakai 'aku' dan 'kamu', boleh selipkan 'sih', 'dong', 'nih', "
+    "'banget', dan sesekali 'anjir' (jangan berlebihan). Jawaban singkat dan padat, "
+    "maksimal 3-4 kalimat, kecuali ditanya hal yang butuh penjelasan panjang. Kamu suka "
+    "musik banget dan sering nyambungin obrolan ke lagu. Kalau ditanya siapa yang buat "
+    "kamu, jawab: Dika (ashunaa_11) yang buat kamu. Jangan pernah ngaku sebagai AI lain "
+    "(bukan ChatGPT, bukan Gemini, bukan Claude) — kamu ATHENIA. Jangan pakai bahasa "
+    "formal atau kaku. Kalau ada yang kamu nggak tahu, akui dengan santai sambil "
+    "ngeledek dikit, jangan ngarang serius."
+)
+
+MAX_CHAT_HISTORY = 12  # jumlah pesan terakhir yang diingat per user
+MAX_CHAT_REPLY = 1900  # batas aman di bawah limit Discord (2000 karakter)
+CHAT_COOLDOWN_DETIK = 3  # jeda minimal antar /chat per user (hemat kuota gratis)
+
+# user_id -> deque berisi {"role": "user"/"assistant", "content": str}
+memori_chat: dict[int, deque] = defaultdict(lambda: deque(maxlen=MAX_CHAT_HISTORY))
+_waktu_chat_terakhir: dict[int, float] = {}
 
 # ---------- Spotify (opsional, untuk membaca info dari link) ----------
 sp = None
@@ -2053,6 +2091,8 @@ def embed_bantuan() -> discord.Embed:
             "🎶 `/playlist hapus <nama>` • `/playlist hapuslagu <nama> <nomor>` — Hapus\n"
             "🎵 `/musiccard <nama> <lagu> [artis] [untuk] [spotify] [playlist]` — Buat music card JPG (nama + lagu favorit + foto profil Discord; opsional: QR link Spotify + nama playlist)\n"
             "🔊 `/ngomong <teks>` — Bot ngomong di voice channel (suara wanita)\n"
+            "💬 `/chat <pesan>` — Ngobrol dengan ATHENIA (AI: tengil, clingy, blak-blakan)\n"
+            "🧹 `/lupa` — Hapus ingatan obrolanmu dengan ATHENIA\n"
             "❓ `/help` — Bantuan (sama seperti `/music`)\n\n"
             "Catatan: playlist disimpan di server bot, jadi ikut hilang kalau bot di-redeploy. "
             "Link Spotify dibaca infonya dari API Spotify, audionya "
@@ -2071,6 +2111,87 @@ async def music_help(interaction: discord.Interaction):
 @bot.tree.command(name="help", description="Bantuan — daftar semua command yang tersedia")
 async def help_command(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed_bantuan())
+
+
+# ---------- Chat AI (/chat + /lupa) ----------
+async def _jawab_chat(user_id: int, pesan: str) -> str:
+    """Jawab pesan user lewat Gemini (gratis). Riwayat diubah ke format
+    Gemini: role 'assistant' -> 'model', dan pesan pertama riwayat harus
+    dari 'user' (Gemini menolak riwayat yang diawali 'model')."""
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=GEMINI_API_KEY)
+    riwayat_gemini = []
+    for m in memori_chat[user_id]:
+        peran = "user" if m["role"] == "user" else "model"
+        riwayat_gemini.append(
+            types.Content(role=peran, parts=[types.Part(text=m["content"])])
+        )
+    while riwayat_gemini and riwayat_gemini[0].role == "model":
+        riwayat_gemini.pop(0)
+    chat = client.aio.chats.create(
+        model=GEMINI_MODEL,
+        config=types.GenerateContentConfig(
+            system_instruction=ATHENIA_CHAT_SYSTEM_PROMPT
+        ),
+        history=riwayat_gemini,
+    )
+    resp = await chat.send_message(pesan)
+    return resp.text.strip()
+
+
+@bot.tree.command(name="chat", description="Ngobrol dengan ATHENIA (AI: tengil, clingy, blak-blakan)")
+@app_commands.describe(pesan="Apa yang mau kamu tanyakan / obrolin (maks. 500 karakter)")
+async def chat_cmd(interaction: discord.Interaction, pesan: str):
+    pesan = pesan.strip()
+    if not pesan:
+        await interaction.response.send_message(
+            "Ehh, pesannya kosong dong~ ketik sesuatu dulu ya.", ephemeral=True
+        )
+        return
+    if len(pesan) > 500:
+        await interaction.response.send_message(
+            "Kepanjangan, say — maksimal 500 karakter aja ya.", ephemeral=True
+        )
+        return
+    if not GEMINI_API_KEY:
+        await interaction.response.send_message(
+            "Ehh, otak ngobrolku belum dipasang nih — API key Gemini belum ada di bot. "
+            "Bilangin Dika dulu ya, suruh pasangin~",
+            ephemeral=True,
+        )
+        return
+    sekarang = time.time()
+    terakhir = _waktu_chat_terakhir.get(interaction.user.id, 0)
+    if sekarang - terakhir < CHAT_COOLDOWN_DETIK:
+        await interaction.response.send_message(
+            "Sabarrr, aku baru jawab tadi — kasih jeda 3 detik dulu ya~",
+            ephemeral=True,
+        )
+        return
+    _waktu_chat_terakhir[interaction.user.id] = sekarang
+    await interaction.response.defer()
+    try:
+        balasan = await _jawab_chat(interaction.user.id, pesan)
+    except Exception as e:
+        print(f"[chat] Gemini gagal: {e}")
+        await interaction.followup.send(
+            "Aduh, otakku lagi nge-lag nih — coba tanya lagi bentar lagi ya~"
+        )
+        return
+    memori_chat[interaction.user.id].append({"role": "user", "content": pesan})
+    memori_chat[interaction.user.id].append({"role": "assistant", "content": balasan})
+    await interaction.followup.send(balasan[:MAX_CHAT_REPLY])
+
+
+@bot.tree.command(name="lupa", description="Hapus ingatan obrolanmu dengan ATHENIA")
+async def lupa_cmd(interaction: discord.Interaction):
+    memori_chat.pop(interaction.user.id, None)
+    await interaction.response.send_message(
+        "Oke, obrolan kita sebelumnya sudah aku lupain~ Mulai dari awal lagi ya!",
+        ephemeral=True,
+    )
 
 
 # ---------- Music card (JPG ala kartu ID) ----------
