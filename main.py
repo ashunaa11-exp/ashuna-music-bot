@@ -456,6 +456,27 @@ async def judul_dari_link_youtube(url: str) -> str | None:
     return info["judul_lengkap"] if info else None
 
 
+def _file_cookies_youtube() -> str | None:
+    """Tulis isi variabel env YOUTUBE_COOKIES (format Netscape cookies.txt)
+    ke file sementara dan kembalikan path-nya. Kembalikan None kalau env
+    tidak diisi. Dipakai supaya yt-dlp bisa membuktikan ke YouTube bahwa
+    permintaan berasal dari sesi login sungguhan (bukan bot), sehingga
+    video persis dari link bisa dimuat. Isi cookies TIDAK pernah ditulis
+    ke repo/chat/memory — hanya dibaca dari env Railway."""
+    import os
+    isi = os.environ.get("YOUTUBE_COOKIES", "")
+    if not isi.strip():
+        return None
+    path = "/tmp/youtube_cookies.txt"
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(isi)
+        return path
+    except Exception as e:
+        print(f"[yt-dlp] gagal menulis file cookies: {e}")
+        return None
+
+
 async def stream_url_youtube(video_url: str) -> str | None:
     """Ambil URL stream audio LANGSUNG dari video YouTube lewat yt-dlp.
     Dipakai supaya link memutar VIDEO YANG PERSIS dari linknya, bukan
@@ -466,11 +487,17 @@ async def stream_url_youtube(video_url: str) -> str | None:
 
     def _jalankan():
         try:
+            cookies = _file_cookies_youtube()
+            perintah = [sys.executable, "-m", "yt_dlp", "--no-playlist"]
+            if cookies:
+                perintah += ["--cookies", cookies]
+            perintah += [
+                "--extractor-args", "youtube:player_client=android,ios,tv",
+                "-f", "bestaudio[ext=m4a]/bestaudio/best",
+                "-g", video_url,
+            ]
             out = subprocess.run(
-                [sys.executable, "-m", "yt_dlp", "--no-playlist",
-                 "--extractor-args", "youtube:player_client=android,ios,tv",
-                 "-f", "bestaudio[ext=m4a]/bestaudio/best",
-                 "-g", video_url],
+                perintah,
                 capture_output=True, text=True, timeout=15,
             )
             for baris in (out.stdout or "").splitlines():
@@ -497,7 +524,9 @@ async def cari_track(query: str) -> tuple[list[wavelink.Playable], str | None]:
       1. Muat langsung lewat URL YouTube Music (klien MUSIC yang andal).
       2. Muat langsung lewat URL YouTube biasa (plugin memakai klien TV
          yang sudah login via OAuth untuk lookup video by ID).
-      3. yt-dlp: stream audio video yang persis, diputar via HTTP.
+      3. yt-dlp: stream audio video yang persis, diputar via HTTP
+         (memakai cookies YouTube dari env YOUTUBE_COOKIES kalau ada,
+         supaya YouTube tidak menolaknya sebagai bot).
       4. oEmbed + cari lewat YouTube Music (video persis dipakai kalau
          ada di hasil pencarian, kalau tidak pakai hasil teratas).
     Playlist YouTube (URL mengandung list=): dimuat seluruhnya lewat
