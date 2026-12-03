@@ -462,11 +462,18 @@ def _file_cookies_youtube() -> str | None:
     tidak diisi. Dipakai supaya yt-dlp bisa membuktikan ke YouTube bahwa
     permintaan berasal dari sesi login sungguhan (bukan bot), sehingga
     video persis dari link bisa dimuat. Isi cookies TIDAK pernah ditulis
-    ke repo/chat/memory — hanya dibaca dari env Railway."""
+    ke repo/chat/memory — hanya dibaca dari env Railway.
+    Nilai env disimpan sebagai base64 satu baris (supaya aman ditempel ke
+    Railway); kalau decode base64 gagal, isi dipakai apa adanya."""
+    import base64
     import os
-    isi = os.environ.get("YOUTUBE_COOKIES", "")
-    if not isi.strip():
+    isi_raw = os.environ.get("YOUTUBE_COOKIES", "")
+    if not isi_raw.strip():
         return None
+    try:
+        isi = base64.b64decode(isi_raw.strip(), validate=True).decode("utf-8")
+    except Exception:
+        isi = isi_raw  # Bukan base64: pakai isi apa adanya, persis.
     path = "/tmp/youtube_cookies.txt"
     try:
         with open(path, "w", encoding="utf-8") as f:
