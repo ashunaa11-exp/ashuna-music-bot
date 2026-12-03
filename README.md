@@ -109,7 +109,7 @@ status voice channel.
 
 `/chat <pesan>` (maks. 500 karakter) membuat ATHENIA ngobrol denganmu
 seperti teman chat — bukan cuma musik lagi. Otaknya **Google Gemini
-(gratis, model `gemini-2.5-flash`)**, dengan persona yang diminta Dika:
+(gratis, model `gemini-3.5-flash-lite`)**, dengan persona yang diminta Dika:
 **tengil** (suka ngeledek dengan cara lucu), **clingy** (nempel banget,
 pengen terus diajak ngobrol, protes manja kalau ditinggal), dan
 **blak-blakan** (ngomong apa adanya tanpa basa-basi). ATHENIA mengingat
