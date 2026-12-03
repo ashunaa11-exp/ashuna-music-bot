@@ -105,7 +105,7 @@ LAVALINK_PASSWORD = os.getenv("LAVALINK_PASSWORD", "ashuna-lavalink-pass")
 # ATHENIA sekarang juga bisa ngobrol, bukan cuma musik. Persona: tengil,
 # clingy, dan blak-blakan (sesuai permintaan Dika, 4 Des 2026).
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
 ATHENIA_CHAT_SYSTEM_PROMPT = (
     "Kamu ATHENIA, bot musik Discord yang sekarang juga bisa ngobrol. Kamu perempuan, "
