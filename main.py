@@ -104,18 +104,27 @@ except Exception:
 #   2. libopus di sistem (apt: libopus0, di Dockerfile) — untuk decode
 #      Opus dari Discord. Kalau salah satu tidak ada, /ngobrol menolak
 #      dengan pesan yang jelas (bukan crash) — lihat OPUS_OK di bawah.
-# CATATAN DAVE: discord.py 2.7 negosiasi enkripsi E2EE (DAVE/MLS) kalau
-# client mengiklankannya; discord-ext-voice-recv (Jun 2025) dibuat sebelum
-# DAVE dan hanya bisa mendekripsi kunci klasik dari SESSION_DESCRIPTION.
-# NgobrolVoiceClient di bawah mematikan DAVE (max_dave_protocol_version=0)
-# supaya Discord memakai sesi klasik — negosiasi protokol yang sah, bukan
-# pemalsuan. Kalau di live tidak ada audio yang masuk, DAVE adalah tersangka
-# pertama (cek log: ada/tidaknya packet + error CryptoError).
+# CATATAN DAVE (diperbarui 4 Des 2026 setelah insiden 4017): Discord kini
+# MEWAJIBKAN enkripsi E2EE (DAVE/MLS) di voice — client yang mengiklankan
+# max_dave_protocol_version=0 langsung ditutup handshakenya dengan
+# "WebSocket closed with 4017" (5x percobaan gagal 4 Des 2026 ~19:35 WIB).
+# Jadi DAVE harus AKTIF (default discord.py 2.7). Masalahnya,
+# discord-ext-voice-recv hanya bisa membuka lapis enkripsi klasik
+# (xsalsa20/aead, secret_key sesi), padahal dengan DAVE aktif paket audio
+# punya lapis dalam MLS. Jembatannya ada di _DaveDecryptor (di bawah):
+# dekripsi klasik dulu, lalu davey.DaveSession.decrypt, lalu tangani
+# header extension dari hasil akhirnya.
 try:
     from discord.ext import voice_recv
+    from discord.ext.voice_recv.reader import PacketDecryptor
+    import davey
+    from nacl.exceptions import CryptoError
     VOICE_RECV_OK = True
 except Exception as e:
     voice_recv = None  # type: ignore[assignment]
+    PacketDecryptor = None  # type: ignore[assignment]
+    davey = None  # type: ignore[assignment]
+    CryptoError = None  # type: ignore[assignment]
     VOICE_RECV_OK = False
     print(f"[voice-recv] discord-ext-voice-recv tidak tersedia: {e}")
 
@@ -3520,24 +3529,78 @@ class _NgobrolGagal(Exception):
 # ini tidak pernah diinstansiasi dalam kondisi itu.
 _BaseRecvClient = voice_recv.VoiceRecvClient if VOICE_RECV_OK else object
 _BaseSink = voice_recv.AudioSink if VOICE_RECV_OK else object
+_BaseDecryptor = PacketDecryptor if VOICE_RECV_OK else object
 
 
-class _NgobrolConnectionState(discord.voice_state.VoiceConnectionState):
-    """VoiceConnectionState dengan DAVE (enkripsi E2EE Discord, MLS)
-    dimatikan: discord-ext-voice-recv dibuat sebelum DAVE dan hanya bisa
-    mendekripsi kunci klasik dari SESSION_DESCRIPTION. Discord tetap
-    mengizinkan sesi klasik kalau client tidak mengiklankan DAVE
-    (max_dave_protocol_version = 0) — ini negosiasi protokol yang sah."""
+class _DaveDecryptor(_BaseDecryptor):  # type: ignore[misc]
+    """PacketDecryptor voice-recv yang paham DAVE (enkripsi E2EE Discord).
 
-    @property
-    def max_dave_protocol_version(self) -> int:
-        return 0
+    Dengan DAVE aktif, paket audio punya DUA lapis enkripsi: lapis luar
+    klasik (xsalsa20/aead, secret_key sesi) + lapis dalam DAVE (MLS,
+    kunci per-pengirim). voice-recv 0.5.2 hanya membuka lapis luar; kelas
+    ini membuka lapis dalamnya lewat davey.DaveSession.decrypt. Header
+    extension ikut terenkripsi DAVE, jadi extension TIDAK boleh di-parse
+    dari hasil dekripsi klasik seperti yang dilakukan method parent —
+    extension di-parse belakangan dari hasil DAVE-decrypt.
+    Kalau DAVE belum aktif (can_encrypt False), perilakunya identik dengan
+    parent (delegasi penuh). RTCP tidak disentuh (tetap klasik)."""
+
+    def __init__(self, mode, secret_key, voice_client):
+        super().__init__(mode, secret_key)
+        self._voice_client = voice_client
+        # PacketDecryptor.__init__ mengisi atribut instance decrypt_rtp
+        # dengan method klasik per-mode; ganti dengan dispatcher kita.
+        self.decrypt_rtp = self._decrypt_rtp_dave  # type: ignore[method-assign]
+
+    def _decrypt_rtp_dave(self, packet):
+        conn = self._voice_client._connection
+        dave = getattr(conn, "dave_session", None)
+        if dave is not None and getattr(conn, "can_encrypt", False):
+            mentah = self._dekripsi_klasik_tanpa_ext(packet)
+            pengirim = self._voice_client._ssrc_to_id.get(packet.ssrc)
+            if pengirim is None:
+                raise CryptoError("DAVE: ssrc pengirim tidak dikenal")
+            try:
+                polos = dave.decrypt(pengirim, davey.MediaType.audio, mentah)
+            except Exception as e:
+                raise CryptoError(f"DAVE decrypt gagal: {e}") from e
+            polos = bytes(polos)
+            if packet.extended:
+                offset = packet.update_ext_headers(polos)
+                polos = polos[offset:]
+            return polos
+        return getattr(self, "_decrypt_rtp_" + self.mode)(packet)
+
+    def _dekripsi_klasik_tanpa_ext(self, packet):
+        """Dekripsi lapis luar klasik TANPA menangani header extension
+        (extension ikut terenkripsi DAVE — di-parse belakangan dari hasil
+        DAVE-decrypt). Meniru _decrypt_rtp_* parent per mode."""
+        if self.mode == "aead_xchacha20_poly1305_rtpsize":
+            packet.adjust_rtpsize()
+            nonce = bytearray(24)
+            nonce[:4] = packet.nonce
+            return bytes(self.box.decrypt(bytes(packet.data), bytes(packet.header), bytes(nonce)))
+        if self.mode == "xsalsa20_poly1305_suffix":
+            nonce = packet.data[-24:]
+            return bytes(self.box.decrypt(bytes(packet.data[:-24]), bytes(nonce)))
+        if self.mode == "xsalsa20_poly1305_lite":
+            nonce = bytearray(24)
+            nonce[:4] = packet.data[-4:]
+            return bytes(self.box.decrypt(bytes(packet.data[:-4]), bytes(nonce)))
+        nonce = bytearray(24)
+        nonce[:12] = packet.header
+        return bytes(self.box.decrypt(bytes(packet.data), bytes(nonce)))
 
 
 class NgobrolVoiceClient(_BaseRecvClient):  # type: ignore[misc]
     """VoiceClient yang bisa MENDENGARKAN (voice receive) sekaligus
     meneruskan update voice ke Player Lavalink manual (lihat
-    _buat_player_manual) supaya musik tetap jalan di koneksi yang sama."""
+    _buat_player_manual) supaya musik tetap jalan di koneksi yang sama.
+
+    DAVE AKTIF (default discord.py 2.7): _NgobrolConnectionState yang dulu
+    mematikan DAVE sudah DIHAPUS — Discord menutup handshake voice dengan
+    4017 kalau client mengiklankan max_dave_protocol_version=0 (4 Des 2026).
+    Dekripsi DAVE ditangani _DaveDecryptor (dipasang di listen())."""
 
     def __init__(self, client, channel):
         super().__init__(client, channel)
@@ -3545,10 +3608,15 @@ class NgobrolVoiceClient(_BaseRecvClient):  # type: ignore[misc]
         self._payload_server: dict | None = None
         self._ngobrol_player: wavelink.Player | None = None
 
-    def create_connection_state(self):
-        from discord.ext.voice_recv.gateway import hook as _recv_hook
-
-        return _NgobrolConnectionState(self, hook=_recv_hook)
+    def listen(self, sink, *, after=None):
+        super().listen(sink, after=after)
+        # Pasang decryptor yang paham DAVE ke reader yang baru dibuat.
+        try:
+            reader = self._reader
+            if reader is not None and getattr(reader, "decryptor", None) is not None:
+                reader.decryptor = _DaveDecryptor(self.mode, bytes(self.secret_key), self)
+        except Exception as e:
+            print(f"[ngobrol] gagal pasang _DaveDecryptor (lanjut dekripsi klasik): {e}")
 
     async def on_voice_state_update(self, data):
         self._payload_state = data

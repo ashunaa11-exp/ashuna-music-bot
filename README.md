@@ -208,10 +208,10 @@ Catatan penting:
 - Syarat environment: `discord-ext-voice-recv` + `davey` (di
   `requirements.txt`) dan `libopus0` (di `Dockerfile`, untuk decode Opus).
   Kalau tidak ada, `/ngobrol` menolak dengan pesan yang jelas.
-  Enkripsi E2EE Discord (DAVE) dimatikan paksa ke sesi klasik supaya
-  library voice receive bisa mendekripsi audio (negosiasi protokol yang
-  sah, bukan pemalsuan) — kalau di live tidak ada audio yang masuk, DAVE
-  adalah hal pertama yang perlu dicek di log.
+  Enkripsi E2EE Discord (DAVE) **aktif** (default discord.py 2.7) — Discord
+  menutup handshake voice dengan error 4017 kalau DAVE dimatikan (insiden
+  4 Des 2026). Dekripsi DAVE ditangani `_DaveDecryptor` di `main.py`
+  (dekripsi klasik dulu, lalu `davey.DaveSession.decrypt`).
 
 `/play` menerima:
 - Link **track Spotify** — 1 lagu
