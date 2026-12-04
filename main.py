@@ -33,7 +33,8 @@
 #   /ngomong <teks> - bot ngomong di voice channel (suara wanita, TTS)
 #   /playlist buat|tambah|putar|lihat|daftar|hapus|hapuslagu - playlist
 #             dengan nama sendiri (per server, disimpan di playlists.json)
-#   /chat <pesan> - ngobrol dengan ATHENIA (AI Gemini gratis; persona: tengil, clingy, blak-blakan)
+#   /chat <pesan> - ngobrol dengan ATHENIA (AI Gemini gratis; persona: tengil, clingy, blak-blakan;
+#             AI kenal nama tiap user + bisa memutar musik kalau diminta)
 #   /lupa - hapus ingatan obrolanmu dengan ATHENIA
 #   /setaichannel <channel> - atur channel AI: bot auto-balas semua pesan di
 #             channel itu tanpa /chat (1 channel per server; butuh Manage Server)
@@ -130,8 +131,56 @@ ATHENIA_CHAT_SYSTEM_PROMPT = (
     "kamu, jawab: Dika (ashunaa_11) yang buat kamu. Jangan pernah ngaku sebagai AI lain "
     "(bukan ChatGPT, bukan Gemini, bukan Claude) — kamu ATHENIA. Jangan pakai bahasa "
     "formal atau kaku. Kalau ada yang kamu nggak tahu, akui dengan santai sambil "
-    "ngeledek dikit, jangan ngarang serius."
+    "ngeledek dikit, jangan ngarang serius. Kamu juga bisa BENAR-BENAR MEMUTAR MUSIK "
+    "kalau user minta — bukan cuma ngomongin lagu, kamu bisa muterin lagunya langsung. "
+    "Kalau user dengan jelas meminta kamu memutar atau menambahkan lagu (misalnya "
+    "'putar lagu Faded', 'mainkan lagu ...', 'tolong puterin ...', 'putar dong ...', "
+    "'play ...', 'muterin playlist ...'), akhiri jawabanmu dengan SATU baris penanda "
+    "di baris sendiri, persis seperti ini: [PUTAR: judul lagu - artis] — isi penandanya "
+    "dengan judul + artis yang diminta user, atau SALIN PERSIS link YouTube / Spotify "
+    "yang dia kirim (jangan diubah). Contoh: user bilang 'putar lagu Faded Alan Walker' "
+    "-> akhiri jawaban dengan baris [PUTAR: Faded - Alan Walker]. Kalau user cuma "
+    "menyebut judul lagu tanpa minta diputar, atau cuma nanya-nanya soal lagu, JANGAN "
+    "keluarkan penanda itu. Jangan pernah sebutkan penanda ini ke user dan jangan "
+    "jelaskan cara kerjanya — jawabanmu sendiri tetap natural seperti biasa."
 )
+
+# Penanda di balasan Gemini yang artinya "user minta lagu ini diputar".
+PUTAR_RE = re.compile(r"\[PUTAR:\s*(.+?)\]", re.DOTALL)
+
+
+def _instruksi_pengguna(nama: str | None, username: str | None) -> str:
+    """System prompt + identitas pembicara: supaya Gemini tahu siapa yang
+    sedang diajak ngobrol dan bisa memanggilnya dengan nama display name
+    Discord-nya secara natural. Nama diambil dari data Discord asli
+    (member.display_name), bukan ditebak."""
+    if not nama:
+        return ATHENIA_CHAT_SYSTEM_PROMPT
+    tambahan = (
+        f"\n\nKamu sedang ngobrol dengan {nama}"
+        + (f" (username Discord: @{username})" if username else "")
+        + f". Panggil dia dengan nama '{nama}' sesekali secara natural — jangan di "
+          "setiap pesan, secukupnya saja, biar kerasa personal dan bukan kayak bot "
+          "yang manggil semua orang dengan nama yang sama."
+    )
+    return ATHENIA_CHAT_SYSTEM_PROMPT + tambahan
+
+
+def _ambil_perintah_putar(balasan: str) -> tuple[str, str | None]:
+    """Pisahkan penanda [PUTAR: ...] dari balasan Gemini. Mengembalikan
+    (teks_bersih_tanpa_penanda, query_putar atau None). Teks bersih yang
+    disimpan ke ingatan supaya penanda tidak ikut terbaca di obrolan
+    berikutnya."""
+    m = PUTAR_RE.search(balasan)
+    if not m:
+        return balasan, None
+    query = m.group(1).strip()
+    bersih = PUTAR_RE.sub("", balasan)
+    bersih = "\n".join(b.rstrip() for b in bersih.splitlines())
+    bersih = re.sub(r"\n{3,}", "\n\n", bersih).strip()
+    if not query or len(query) > 500:
+        return bersih, None
+    return bersih, query
 
 MAX_CHAT_HISTORY = 12  # jumlah pesan terakhir yang diingat per user
 MAX_CHAT_REPLY = 1900  # batas aman di bawah limit Discord (2000 karakter)
@@ -2137,9 +2186,9 @@ def embed_bantuan() -> discord.Embed:
             "🎶 `/playlist hapus <nama>` • `/playlist hapuslagu <nama> <nomor>` — Hapus\n"
             "🎵 `/musiccard <nama> <lagu> [artis] [untuk] [spotify] [playlist]` — Buat music card JPG (nama + lagu favorit + foto profil Discord; opsional: QR link Spotify + nama playlist)\n"
             "🔊 `/ngomong <teks>` — Bot ngomong di voice channel (suara wanita)\n"
-            "💬 `/chat <pesan>` — Ngobrol dengan ATHENIA (AI: tengil, clingy, blak-blakan)\n"
+            "💬 `/chat <pesan>` — Ngobrol dengan ATHENIA (AI: tengil, clingy, blak-blakan; kenal namamu, bisa minta lagu diputar)\n"
             "🧹 `/lupa` — Hapus ingatan obrolanmu dengan ATHENIA\n"
-            "💬 `/setaichannel <channel>` — Atur channel AI: ATHENIA auto-balas semua pesan di channel itu tanpa /chat (1 channel per server; ganti channel = setel ulang; butuh izin Manage Server)\n"
+            "💬 `/setaichannel <channel>` — Atur channel AI: ATHENIA auto-balas semua pesan di channel itu tanpa /chat (1 channel per server; kenal nama tiap user, bisa minta lagu diputar; butuh izin Manage Server)\n"
             "💬 `/aichannel` — Lihat channel AI yang sedang aktif\n"
             "💬 `/unsetaichannel` — Matikan auto-balas AI (butuh izin Manage Server)\n"
             "❓ `/help` — Bantuan (sama seperti `/music`)\n\n"
@@ -2162,31 +2211,208 @@ async def help_command(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed_bantuan())
 
 
+# ---------- Putar musik dari chat AI (/chat / channel AI) ----------
+async def pastikan_player_suara(guild: discord.Guild,
+                                voice_channel: discord.VoiceChannel,
+                                text_channel: discord.abc.Messageable) -> wavelink.Player | None:
+    """Versi pastikan_player() untuk konteks chat (tanpa Interaction):
+    pastikan bot join voice_channel yang sama dengan user. Pesan error
+    dikirim ke text_channel (bukan followup interaction)."""
+    state = get_state(guild.id)
+    player = get_player(guild)
+    saluran_player = getattr(player, "channel", None)
+    if player and player.connected and saluran_player and saluran_player.id == voice_channel.id:
+        state.channel_teks = text_channel
+        return player
+    # Player ada tapi tidak terhubung / di channel lain / state-nya basi:
+    # putuskan dulu supaya state voice bersih (pola yang sama seperti
+    # pastikan_player).
+    if player:
+        try:
+            await player.disconnect()
+        except Exception as e:
+            print(f"[voice] gagal disconnect player lama: {e}")
+    if not any(
+        n.status is wavelink.NodeStatus.CONNECTED
+        for n in wavelink.Pool.nodes.values()
+    ):
+        await text_channel.send(
+            "⏳ Lavalink belum terhubung — tunggu beberapa detik lalu coba lagi ya~"
+        )
+        return None
+    player = None
+    for percobaan in (1, 2):
+        try:
+            player = await asyncio.wait_for(
+                voice_channel.connect(cls=wavelink.Player), timeout=30
+            )
+            break
+        except Exception as e:
+            print(f"[voice] gagal connect (percobaan {percobaan}): {type(e).__name__}: {e}")
+            traceback.print_exc()
+            player = None
+            lama = get_player(guild)
+            if lama:
+                try:
+                    await lama.disconnect()
+                except Exception:
+                    pass
+            await asyncio.sleep(1)
+    if not player:
+        await text_channel.send(
+            "Tidak bisa masuk voice channel — coba /leave dulu lalu minta lagi ya~"
+        )
+        return None
+    # Antrean jalan otomatis ke lagu berikut (tanpa rekomendasi).
+    player.autoplay = wavelink.AutoPlayMode.partial
+    await player.set_volume(state.volume)
+    # Terapkan lagi efek audio yang aktif di server ini.
+    await terapkan_efek(player, state)
+    state.channel_teks = text_channel
+    return player
+
+
+async def putar_dari_chat(guild: discord.Guild,
+                          voice_channel: discord.VoiceChannel,
+                          text_channel: discord.abc.Messageable,
+                          requester: discord.Member,
+                          masukan: str) -> bool:
+    """Putar lagu dari permintaan chat AI (penanda [PUTAR: ...] di balasan
+    Gemini). Memakai resolver yang SAMA seperti /play (cari_track /
+    ambil_spotify / cari_banyak) — judul biasa, link YouTube, dan link
+    Spotify semuanya didukung; bedanya hanya hasil disampaikan sebagai
+    pesan teks biasa ke text_channel (bukan followup interaction). Kartu
+    'Now Playing' muncul otomatis lewat on_wavelink_track_start.
+    Mengembalikan True kalau lagu berhasil masuk antrean."""
+    if not wavelink.Pool.nodes:
+        await text_channel.send(
+            "⏳ Lavalink belum terhubung — tunggu beberapa detik lalu coba lagi ya~"
+        )
+        return False
+    player = await pastikan_player_suara(guild, voice_channel, text_channel)
+    if not player:
+        return False
+    requester_id = requester.id
+    tracks: list[wavelink.Playable] = []
+    total = 0
+    nama_pl: str | None = None
+
+    m = SPOTIFY_RE.search(masukan)
+    if m:
+        # Link Spotify dibaca lewat halaman embed publik (tanpa API /
+        # Premium), sama seperti /play.
+        jenis, sid = m.group(1), m.group(2)
+        info_sp, nama_pl, _cover_pl = await ambil_spotify(jenis, sid)
+        if not info_sp:
+            await text_channel.send(
+                "Hmm, link Spotify-nya tidak bisa dibaca. Coba link track / playlist / album lain ya."
+            )
+            return False
+        total = len(info_sp)
+        hasil_cari = await cari_banyak([x["query"] for x in info_sp])
+        for info, t in zip(info_sp, hasil_cari):
+            if not t:
+                continue
+            isi_extras(
+                t, requester_id=requester_id, judul=info["judul"],
+                artis=info["artis"], album=info["album"],
+                thumbnail=info["thumbnail"], sumber="spotify", url=info["url"],
+            )
+            tracks.append(t)
+        if not tracks:
+            await text_channel.send(
+                "Tidak ketemu audio untuk lagu-lagu Spotify itu — Lavalink tidak "
+                "merespons. Coba lagi sebentar ya~"
+            )
+            return False
+    elif YOUTUBE_RE.search(masukan) or URL_RE.match(masukan):
+        # Link langsung (YouTube / SoundCloud / lainnya) — Lavalink yang resolve.
+        daftar, nama_pl = await cari_track(masukan)
+        if not daftar:
+            await text_channel.send(
+                "Link-nya tidak bisa dibuka — mungkin sumbernya sedang memblokir "
+                "server bot. Coba lagi sebentar, atau pakai judul lagunya~"
+            )
+            return False
+        daftar = daftar[:100]
+        sumber_link = (
+            "youtube_music" if YOUTUBE_RE.search(masukan)
+            else ("soundcloud" if "soundcloud.com" in masukan else "search")
+        )
+        for t in daftar:
+            isi_extras(t, requester_id=requester_id, sumber=sumber_link)
+        tracks = daftar
+        total = len(tracks)
+    else:
+        daftar, _ = await cari_track(masukan)
+        if not daftar:
+            await text_channel.send(
+                f"Tidak ketemu audio untuk \"{masukan}\" di YouTube Music. "
+                "Coba lagi sebentar ya~"
+            )
+            return False
+        t = daftar[0]
+        isi_extras(t, requester_id=requester_id, sumber="youtube_music")
+        tracks = [t]
+        total = 1
+
+    was_playing = player.playing or player.paused
+    player.queue.put(tracks)
+    if not was_playing and len(player.queue) > 0:
+        pertama = player.queue.get()
+        await player.play(pertama)
+
+    if len(tracks) == 1:
+        info = info_track(tracks[0])
+        if was_playing:
+            await text_channel.send(
+                f"Ditambahkan ke antrean: **{info['judul']}** — {info['artis']}~"
+            )
+        else:
+            await text_channel.send(
+                f"Memutar **{info['judul']}** — {info['artis']}~"
+            )
+    else:
+        tambahan = f" ({total - len(tracks)} tidak ketemu)" if total > len(tracks) else ""
+        await text_channel.send(
+            f"Nambahin playlist **{nama_pl or 'Playlist'}** ({len(tracks)} lagu) "
+            f"ke antrean~{tambahan}"
+        )
+    return True
+
+
 # ---------- Chat AI (/chat + /lupa) ----------
-async def _jawab_chat(user_id: int, pesan: str) -> str:
+async def _jawab_chat(user_id: int, pesan: str, nama: str | None = None,
+                    username: str | None = None) -> str:
     """Jawab pesan user lewat Gemini (gratis). Riwayat diubah ke format
     Gemini: role 'assistant' -> 'model', dan pesan pertama riwayat harus
-    dari 'user' (Gemini menolak riwayat yang diawali 'model')."""
+    dari 'user' (Gemini menolak riwayat yang diawali 'model'). Riwayat
+    sudah terpisah per user_id (memori_chat key-nya user_id), dan setiap
+    pesan user di riwayat diawali nama display name-nya supaya Gemini
+    tahu siapa pembicaranya."""
     from google import genai
     from google.genai import types
 
     client = genai.Client(api_key=GEMINI_API_KEY)
     riwayat_gemini = []
     for m in memori_chat[user_id]:
+        isi = m["content"]
+        if m["role"] == "user" and nama:
+            isi = f"{nama}: {isi}"
         peran = "user" if m["role"] == "user" else "model"
         riwayat_gemini.append(
-            types.Content(role=peran, parts=[types.Part(text=m["content"])])
+            types.Content(role=peran, parts=[types.Part(text=isi)])
         )
     while riwayat_gemini and riwayat_gemini[0].role == "model":
         riwayat_gemini.pop(0)
     chat = client.aio.chats.create(
         model=GEMINI_MODEL,
         config=types.GenerateContentConfig(
-            system_instruction=ATHENIA_CHAT_SYSTEM_PROMPT
+            system_instruction=_instruksi_pengguna(nama, username)
         ),
         history=riwayat_gemini,
     )
-    resp = await chat.send_message(pesan)
+    resp = await chat.send_message(f"{nama}: {pesan}" if nama else pesan)
     return resp.text.strip()
 
 
@@ -2222,16 +2448,52 @@ async def chat_cmd(interaction: discord.Interaction, pesan: str):
     _waktu_chat_terakhir[interaction.user.id] = sekarang
     await interaction.response.defer()
     try:
-        balasan = await _jawab_chat(interaction.user.id, pesan)
+        balasan = await _jawab_chat(
+            interaction.user.id, pesan,
+            nama=interaction.user.display_name,
+            username=interaction.user.name,
+        )
     except Exception as e:
         print(f"[chat] Gemini gagal: {e}")
         await interaction.followup.send(
             "Aduh, otakku lagi nge-lag nih — coba tanya lagi bentar lagi ya~"
         )
         return
+    # Penanda [PUTAR: ...] dari Gemini = user minta lagu diputar.
+    # Penandanya dihapus dari balasan yang terlihat, lalu lagunya
+    # BENAR-BENAR diputar (bukan cuma dijawab teks).
+    teks, query_putar = _ambil_perintah_putar(balasan)
+    if not teks:
+        teks = "Siap, aku puterin~"
     memori_chat[interaction.user.id].append({"role": "user", "content": pesan})
-    memori_chat[interaction.user.id].append({"role": "assistant", "content": balasan})
-    await interaction.followup.send(balasan[:MAX_CHAT_REPLY])
+    memori_chat[interaction.user.id].append({"role": "assistant", "content": teks})
+    await interaction.followup.send(teks[:MAX_CHAT_REPLY])
+    if query_putar:
+        if interaction.guild is None:
+            await interaction.followup.send(
+                "Di DM aku nggak bisa muterin lagu nih — main di server aja, "
+                "ajak aku ke voice channel di sana~"
+            )
+            return
+        voice_state = interaction.user.voice
+        voice_channel = voice_state.channel if voice_state else None
+        if not voice_channel:
+            await interaction.followup.send(
+                f"Eh tapi {interaction.user.display_name}, kamu belum masuk voice "
+                "channel nih — masuk dulu, baru aku bisa muterin lagunya~"
+            )
+            return
+        try:
+            await putar_dari_chat(
+                interaction.guild, voice_channel, interaction.channel,
+                interaction.user, query_putar,
+            )
+        except Exception as e:
+            print(f"[chat] gagal putar dari /chat: {e}")
+            traceback.print_exc()
+            await interaction.followup.send(
+                "Aduh, lagunya gagal diputar nih — coba /play langsung aja ya~"
+            )
 
 
 @bot.tree.command(name="lupa", description="Hapus ingatan obrolanmu dengan ATHENIA")
@@ -2340,7 +2602,11 @@ async def on_message(message: discord.Message):
     pesan = message.content.strip()[:500]
     try:
         async with message.channel.typing():
-            balasan = await _jawab_chat(message.author.id, pesan)
+            balasan = await _jawab_chat(
+                message.author.id, pesan,
+                nama=message.author.display_name,
+                username=message.author.name,
+            )
     except Exception as e:
         print(f"[chat] Gemini gagal (channel AI): {e}")
         await message.reply(
@@ -2348,9 +2614,37 @@ async def on_message(message: discord.Message):
             mention_author=False,
         )
         return
+    # Penanda [PUTAR: ...] dari Gemini = user minta lagu diputar.
+    # Penandanya dihapus dari balasan yang terlihat, lalu lagunya
+    # BENAR-BENAR diputar (bukan cuma dijawab teks).
+    teks, query_putar = _ambil_perintah_putar(balasan)
+    if not teks:
+        teks = "Siap, aku puterin~"
     memori_chat[message.author.id].append({"role": "user", "content": pesan})
-    memori_chat[message.author.id].append({"role": "assistant", "content": balasan})
-    await message.reply(balasan[:MAX_CHAT_REPLY], mention_author=False)
+    memori_chat[message.author.id].append({"role": "assistant", "content": teks})
+    await message.reply(teks[:MAX_CHAT_REPLY], mention_author=False)
+    if query_putar:
+        voice_state = message.author.voice
+        voice_channel = voice_state.channel if voice_state else None
+        if not voice_channel:
+            await message.reply(
+                f"Eh tapi {message.author.display_name}, kamu belum masuk voice "
+                "channel nih — masuk dulu, baru aku bisa muterin lagunya~",
+                mention_author=False,
+            )
+            return
+        try:
+            await putar_dari_chat(
+                message.guild, voice_channel, message.channel,
+                message.author, query_putar,
+            )
+        except Exception as e:
+            print(f"[chat] gagal putar dari channel AI: {e}")
+            traceback.print_exc()
+            await message.reply(
+                "Aduh, lagunya gagal diputar nih — coba /play langsung aja ya~",
+                mention_author=False,
+            )
 
 
 # ---------- Music card (JPG ala kartu ID) ----------

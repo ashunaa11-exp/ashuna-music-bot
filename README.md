@@ -55,9 +55,9 @@ menolak kalau pemilik app tidak berlangganan Premium, jadi jangan andalkan.
 | `/help` | Bantuan — daftar semua command yang tersedia (sama seperti `/music`) |
 | `/musiccard <nama> <lagu> [artis] [untuk] [spotify] [playlist]` | Buat music card JPG ala kartu ID (nama + lagu favorit + foto profil Discord; opsional: artis, member lain, QR link Spotify, nama playlist) |
 | `/ngomong <teks>` | Bot ngomong di voice channel dengan suara wanita (TTS, maks. 500 karakter) |
-| `/chat <pesan>` | Ngobrol dengan ATHENIA (AI Gemini gratis; persona: tengil, clingy, blak-blakan; maks. 500 karakter) |
+| `/chat <pesan>` | Ngobrol dengan ATHENIA (AI Gemini gratis; persona: tengil, clingy, blak-blakan; kenal namamu, bisa memutar musik kalau diminta; maks. 500 karakter) |
 | `/lupa` | Hapus ingatan obrolanmu dengan ATHENIA |
-| `/setaichannel <channel>` | Atur channel AI: ATHENIA auto-balas semua pesan di channel itu tanpa /chat (1 channel per server; butuh Manage Server) |
+| `/setaichannel <channel>` | Atur channel AI: ATHENIA auto-balas semua pesan di channel itu tanpa /chat (1 channel per server; kenal nama tiap user, bisa minta lagu diputar; butuh Manage Server) |
 | `/aichannel` | Lihat channel AI yang sedang aktif di server ini |
 | `/unsetaichannel` | Matikan auto-balas AI di server ini (butuh Manage Server) |
 | `/playlist buat <nama>` | Buat playlist baru dengan nama sendiri (per server) |
@@ -117,7 +117,13 @@ seperti teman chat — bukan cuma musik lagi. Otaknya **Google Gemini
 pengen terus diajak ngobrol, protes manja kalau ditinggal), dan
 **blak-blakan** (ngomong apa adanya tanpa basa-basi). ATHENIA mengingat
 12 pesan terakhir per user supaya obrolan nyambung; `/lupa` menghapus
-ingatan itu. Ada jeda minimal 3 detik antar `/chat` per user supaya
+ingatan itu. ATHENIA juga **kenal nama tiap user** (display name Discord)
+dan bisa memanggilmu dengan namamu sesekali secara natural, serta
+**bisa memutar musik kalau diminta** — contoh: `/chat putar lagu Faded
+Alan Walker`, dan lagunya langsung diputar di voice channel tempat kamu
+berada (kamu harus sudah masuk voice channel dulu; kalau belum, ATHENIA
+bilangin dengan gayanya). Minta lewat judul lagu, link YouTube, maupun
+link Spotify semuanya bisa — cara kerjanya sama seperti `/play`. Ada jeda minimal 3 detik antar `/chat` per user supaya
 kuota gratis Gemini hemat. API key didapat gratis dari
 https://aistudio.google.com (Get API key → Create API key), lalu
 disimpan sebagai variable `GEMINI_API_KEY` di Railway. Kalau key belum
@@ -130,7 +136,12 @@ Tidak mau ketik `/chat` terus? Atur satu channel per server dengan
 `/setaichannel #channel` (butuh izin Manage Server) — mulai dari situ
 ATHENIA auto-balas setiap pesan manusia di channel itu, dengan persona
 dan ingatan yang sama seperti `/chat` (cooldown 3 detik per user tetap
-berlaku, tapi diam-diam saja). `/aichannel` melihat channel yang aktif,
+berlaku, tapi diam-diam saja). Di channel AI, ATHENIA **membedakan tiap
+user**: ingatan dan nama disimpan per user, jadi kalau dua orang ngobrol
+bareng di channel yang sama, ATHENIA tahu siapa yang sedang diajak bicara
+dan bisa memanggil nama masing-masing. Minta lagu juga bisa langsung di
+channel itu ("putar lagu ...") — lagunya diputar di voice channel tempat
+user yang minta berada. `/aichannel` melihat channel yang aktif,
 `/unsetaichannel` mematikannya. Setel channel baru = ganti channel lama
 (cuma satu channel AI per server). Pesan bot lain dan perintah slash
 tidak dibalas. Setting disimpan di `aichannel.json` di server bot, jadi
