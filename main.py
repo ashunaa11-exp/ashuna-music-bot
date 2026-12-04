@@ -39,8 +39,8 @@
 #   /ngobrol - mode ngobrol SUARA di voice channel: bot mendengarkan
 #             (voice receive) dan menjawab pakai suara (STT + chat AI yang
 #             sama, TTS yang sama) — satu sesi per server
-#   /stopngobrol - berhenti mode ngobrol suara (keluar voice kalau tidak
-#             ada musik; kalau musik jalan, bot tetap di channel)
+#   /stopngobrol - berhenti mode ngobrol suara (bot keluar dari voice;
+#             musik langsung ikut berhenti karena hidup di sesi ngobrol)
 #   /setaichannel <channel> - atur channel AI: bot auto-balas semua pesan di
 #             channel itu tanpa /chat (1 channel per server; butuh Manage Server)
 #   /aichannel - lihat channel AI yang aktif   /unsetaichannel - matikan auto-balas
@@ -410,19 +410,13 @@ aichannel_data = muat_aichannel()
 
 def get_player(guild: discord.Guild) -> wavelink.Player | None:
     """Player aktif di server. Normal: voice client-nya Player.
-    Mode ngobrol suara: voice client-nya NgobrolVoiceClient (untuk
-    mendengarkan), dan Player-nya dibuat manual lalu didaftarkan ke node
-    wavelink — diambil dari node sebagai fallback (hanya kalau sesi ngobrol
-    aktif, supaya mode normal tidak tersentuh sama sekali)."""
+    Mode ngobrol suara: TIDAK ADA Player Lavalink sama sekali — voice
+    dipegang NgobrolVoiceClient dan musik diputar langsung lewatnya, jadi
+    fungsi ini selalu mengembalikan None saat ngobrol aktif (pemanggil
+    yang butuh musik saat ngobrol harus pakai jalur langsung)."""
     vc = guild.voice_client
     if isinstance(vc, wavelink.Player):
         return vc
-    if guild.id in ngobrol_hybrid:
-        try:
-            node = wavelink.Pool.get_node()
-            return node.get_player(guild.id)
-        except Exception:
-            return None
     return None
 
 
@@ -1177,26 +1171,11 @@ async def on_wavelink_track_end(payload: wavelink.TrackEndEventPayload):
             _hapus_file_tts(berkas)
     except Exception:
         pass
-    # Mode ngobrol suara: track balasan TTS selesai -> beri tahu task yang
-    # menunggu (event_balasan), lalu lanjutkan lagu yang tadi diinterupsi
-    # (kalau ada). Kalau user menekan /stop / panel Stop, lagu TIDAK
-    # dilanjutkan (stop_ditekan = user memang mau berhenti).
+    # (Dulu ada blok mode ngobrol di sini: track balasan TTS selesai ->
+    # event_balasan + lanjutkan lagu yang diinterupsi. Dihapus 5 Des 2026
+    # karena TTS ngobrol + musik tidak lagi lewat Lavalink — lihat
+    # _putar_tts_lewat_recv dan _mainkan_langsung_berikutnya.)
     player = payload.player
-    if player and player.guild and info_track(payload.track)["is_tts"]:
-        sesi = ngobrol_sesi.get(player.guild.id)
-        if sesi is not None:
-            if any(t is payload.track for t in sesi.track_balasan):
-                sesi.track_balasan = [t for t in sesi.track_balasan if t is not payload.track]
-                if not sesi.track_balasan:
-                    sesi.event_balasan.set()
-            if sesi.lanjutkan is not None and not sesi.track_balasan:
-                lagu, posisi, was_paused = sesi.lanjutkan
-                sesi.lanjutkan = None
-                if not get_state(player.guild.id).stop_ditekan:
-                    try:
-                        await player.play(lagu, start=posisi, paused=was_paused)
-                    except Exception as e:
-                        print(f"[ngobrol] gagal lanjutkan lagu: {e}")
     if player and player.guild and len(player.queue) == 0:
         await atur_status_voice(player, None)
     # Autoplay: lagu habis alami / dilewati (bukan /stop) + antrean kosong
@@ -1326,13 +1305,27 @@ async def pastikan_player(interaction: discord.Interaction) -> wavelink.Player |
     if player and player.connected and saluran_player and saluran_player.id == channel.id:
         state.channel_teks = interaction.channel
         return player
-    # Mode ngobrol aktif tapi user pindah ke voice channel lain: matikan
-    # dulu mode ngobrolnya (koneksi voice harus pindah), lalu lanjut ke
-    # logika connect biasa di bawah.
+    # Mode ngobrol aktif: SATU voice session saja (NgobrolVoiceClient).
+    # Kalau user di channel yang SAMA dengan sesi ngobrol, Player Lavalink
+    # TIDAK BOLEH connect di sini — pemanggil seharusnya sudah bercabang
+    # ke jalur langsung (_putar_langsung_dari_chat). Guard ini pengaman
+    # terakhir supaya tidak ada jalur yang connect player saat ngobrol.
+    # Kalau user pindah ke voice channel LAIN, matikan dulu mode
+    # ngobrolnya (koneksi voice harus pindah), lalu lanjut ke logika
+    # connect biasa di bawah.
     if interaction.guild_id in ngobrol_sesi:
-        if saluran_player is None or saluran_player.id != channel.id:
-            await _akhiri_ngobrol(interaction.guild_id, tinggalkan_voice=True, paksa=True)
-            player = get_player(interaction.guild)
+        hybrid = ngobrol_hybrid.get(interaction.guild_id)
+        recv = hybrid.get("recv") if hybrid else None
+        if recv is not None and recv.channel and recv.channel.id == channel.id:
+            await interaction.followup.send(
+                "Eh, aku lagi mode ngobrol suara — musiknya lewat jalur ngobrol ya, "
+                "pakai /play seperti biasa~ (efek 8D/slowed/bassboost tidak bisa "
+                "dipakai selama ngobrol)",
+                ephemeral=True,
+            )
+            return None
+        await _akhiri_ngobrol(interaction.guild_id, tinggalkan_voice=True, paksa=True)
+        player = get_player(interaction.guild)
     # Player ada tapi tidak terhubung / di channel lain / state-nya basi
     # (mis. setelah Lavalink restart, sesi voice bisa nyangkut dan connect
     # ulang langsung timeout): putuskan dulu supaya state voice bersih.
@@ -1689,6 +1682,25 @@ async def play(interaction: discord.Interaction, masukan: str):
             "Masuk dulu ke voice channel ya, baru aku bisa ikut~ 🎤", ephemeral=True
         )
         return
+    # Mode ngobrol aktif di channel yang sama: musik lewat jalur langsung
+    # (NgobrolVoiceClient + FFmpeg) — JANGAN defer dan JANGAN panggil
+    # pastikan_player (Player Lavalink dilarang connect saat ngobrol).
+    # _putar_langsung_dari_chat mengirim balasannya sendiri ke channel teks.
+    if interaction.guild_id in ngobrol_sesi:
+        hybrid = ngobrol_hybrid.get(interaction.guild_id)
+        recv = hybrid.get("recv") if hybrid else None
+        if recv is not None and recv.channel and recv.channel.id == interaction.user.voice.channel.id:
+            if not wavelink.Pool.nodes:
+                await interaction.response.send_message(
+                    "⏳ Lavalink belum terhubung — tunggu beberapa detik lalu coba lagi ya~",
+                    ephemeral=True,
+                )
+                return
+            await _putar_langsung_dari_chat(
+                interaction.guild, interaction.channel,
+                interaction.user, masukan,
+            )
+            return
     await interaction.response.defer()
     if not wavelink.Pool.nodes:
         await interaction.followup.send(
@@ -1877,15 +1889,32 @@ class ViewPilihLagu(discord.ui.View):
         await interaction.response.defer()
         idx = int(interaction.data["values"][0])
         track = self.tracks[idx]
-        player = await pastikan_player(interaction)
-        if not player:
-            return
-        isi_extras(track, requester_id=self.requester_id, sumber="youtube_music")
-        was_playing = player.playing or player.paused
-        player.queue.put(track)
-        if not was_playing:
-            pertama = player.queue.get()
-            await player.play(pertama)
+        # Mode ngobrol aktif di channel yang sama: masuk antrean langsung,
+        # JANGAN panggil pastikan_player (Player Lavalink dilarang connect
+        # saat ngobrol). was_playing di sini = "tidak langsung diputar".
+        ngobrol_aktif = False
+        if interaction.guild_id in ngobrol_sesi:
+            hybrid = ngobrol_hybrid.get(interaction.guild_id)
+            recv = hybrid.get("recv") if hybrid else None
+            if recv is not None and recv.channel and recv.channel.id == interaction.user.voice.channel.id:
+                ngobrol_aktif = True
+        if ngobrol_aktif:
+            isi_extras(track, requester_id=self.requester_id, sumber="youtube_music")
+            sesi = ngobrol_sesi[interaction.guild_id]
+            mulai = _antrekan_langsung(
+                sesi, [_item_langsung_dari_track(track, self.requester_id)]
+            )
+            was_playing = not mulai
+        else:
+            player = await pastikan_player(interaction)
+            if not player:
+                return
+            isi_extras(track, requester_id=self.requester_id, sumber="youtube_music")
+            was_playing = player.playing or player.paused
+            player.queue.put(track)
+            if not was_playing:
+                pertama = player.queue.get()
+                await player.play(pertama)
         info = info_track(track)
         # Nonaktifkan menu pilih di pesan hasil pencarian.
         try:
@@ -1900,7 +1929,9 @@ class ViewPilihLagu(discord.ui.View):
             await interaction.followup.send(
                 f"Ditambahkan ke antrean: **{info['judul']}** — {info['artis']}~"
             )
-        else:
+        elif not ngobrol_aktif:
+            # Ngobrol + langsung diputar: pengumuman "Memutar ..." dikirim
+            # _mainkan_langsung_berikutnya saat lagu benar-benar mulai.
             await interaction.followup.send(
                 f"Memutar **{info['judul']}** — {info['artis']}~"
             )
@@ -1963,6 +1994,19 @@ async def cari(interaction: discord.Interaction, kata: str):
 
 @bot.tree.command(name="skip", description="Lewati lagu yang sedang diputar")
 async def skip(interaction: discord.Interaction):
+    # Mode ngobrol: lewati lagu langsung yang sedang diputar (recv.stop()
+    # memicu callback after yang lanjut ke antrean). TTS balasan bukan
+    # lagu — jangan dipotong.
+    if interaction.guild_id in ngobrol_sesi:
+        sesi = ngobrol_sesi[interaction.guild_id]
+        hybrid = ngobrol_hybrid.get(interaction.guild_id)
+        recv = hybrid.get("recv") if hybrid else None
+        if sesi.lagu_langsung is not None and recv is not None and (recv.is_playing() or recv.is_paused()):
+            recv.stop()
+            await interaction.response.send_message("⏭️ Lagu dilewati~")
+        else:
+            await interaction.response.send_message("Tidak ada lagu yang sedang diputar~", ephemeral=True)
+        return
     player = get_player(interaction.guild)
     if player and (player.playing or player.paused):
         await player.skip()
@@ -1973,6 +2017,21 @@ async def skip(interaction: discord.Interaction):
 
 @bot.tree.command(name="stop", description="Berhenti & bersihkan antrean")
 async def stop(interaction: discord.Interaction):
+    # Mode ngobrol: bersihkan antrean langsung + hentikan lagu yang jalan.
+    # TTS balasan yang sedang diucapkan tidak dipotong (lagu_langsung-nya
+    # None saat TTS jalan).
+    if interaction.guild_id in ngobrol_sesi:
+        sesi = ngobrol_sesi[interaction.guild_id]
+        hybrid = ngobrol_hybrid.get(interaction.guild_id)
+        recv = hybrid.get("recv") if hybrid else None
+        musik_jalan = sesi.lagu_langsung is not None
+        sesi.antrean_langsung.clear()
+        sesi.lagu_langsung = None
+        if musik_jalan and recv is not None and (recv.is_playing() or recv.is_paused()):
+            recv.stop()
+        reset_panel_musik(interaction.guild_id)
+        await interaction.response.send_message("Musik berhenti & antrean dibersihkan~")
+        return
     player = get_player(interaction.guild)
     if player:
         player.queue.clear()
@@ -1987,6 +2046,16 @@ async def stop(interaction: discord.Interaction):
 
 @bot.tree.command(name="pause", description="Jeda lagu")
 async def pause(interaction: discord.Interaction):
+    if interaction.guild_id in ngobrol_sesi:
+        sesi = ngobrol_sesi[interaction.guild_id]
+        hybrid = ngobrol_hybrid.get(interaction.guild_id)
+        recv = hybrid.get("recv") if hybrid else None
+        if sesi.lagu_langsung is not None and recv is not None and recv.is_playing():
+            recv.pause()
+            await interaction.response.send_message("⏸️ Dijeda~")
+        else:
+            await interaction.response.send_message("Tidak ada lagu yang sedang diputar~", ephemeral=True)
+        return
     player = get_player(interaction.guild)
     if player and player.playing:
         await player.pause(True)
@@ -1997,6 +2066,16 @@ async def pause(interaction: discord.Interaction):
 
 @bot.tree.command(name="resume", description="Lanjutkan lagu yang dijeda")
 async def resume(interaction: discord.Interaction):
+    if interaction.guild_id in ngobrol_sesi:
+        sesi = ngobrol_sesi[interaction.guild_id]
+        hybrid = ngobrol_hybrid.get(interaction.guild_id)
+        recv = hybrid.get("recv") if hybrid else None
+        if sesi.lagu_langsung is not None and recv is not None and recv.is_paused():
+            recv.resume()
+            await interaction.response.send_message("▶️ Dilanjutkan~")
+        else:
+            await interaction.response.send_message("Tidak ada lagu yang dijeda~", ephemeral=True)
+        return
     player = get_player(interaction.guild)
     if player and player.paused:
         await player.pause(False)
@@ -2007,12 +2086,54 @@ async def resume(interaction: discord.Interaction):
 
 @bot.tree.command(name="queue", description="Lihat antrean lagu")
 async def queue(interaction: discord.Interaction):
+    if interaction.guild_id in ngobrol_sesi:
+        sesi = ngobrol_sesi[interaction.guild_id]
+        baris = []
+        if sesi.lagu_langsung is not None:
+            item = sesi.lagu_langsung
+            baris.append(
+                f"**Sedang diputar:** {item['judul']}"
+                + (f" — {item['artis']}" if item.get("artis") else "")
+            )
+            baris.append("")
+        for i, item in enumerate(sesi.antrean_langsung[:20], start=1):
+            baris.append(
+                f"{i}. {item['judul']}"
+                + (f" — {item['artis']}" if item.get("artis") else "")
+            )
+        if not baris:
+            baris.append("Antrean kosong~")
+        embed = discord.Embed(
+            title="Antrean (mode ngobrol)",
+            description="\n".join(baris),
+            color=discord.Color.from_rgb(255, 255, 255),
+        )
+        await interaction.response.send_message(embed=embed)
+        return
     player = get_player(interaction.guild)
     await interaction.response.send_message(embed=embed_antrean(player, interaction.guild_id))
 
 
 @bot.tree.command(name="nowplaying", description="Info lagu yang sedang diputar")
 async def nowplaying(interaction: discord.Interaction):
+    if interaction.guild_id in ngobrol_sesi:
+        sesi = ngobrol_sesi[interaction.guild_id]
+        item = sesi.lagu_langsung
+        if item is not None:
+            # Tanpa panel tombol (panel butuh Player Lavalink).
+            embed = discord.Embed(
+                title="Sedang Diputar (mode ngobrol)",
+                description=f"**{item['judul']}**"
+                + (f"\n{item['artis']}" if item.get("artis") else "")
+                + (f"\nRequested by <@{item['requester_id']}>" if item.get("requester_id") else ""),
+                color=discord.Color.from_rgb(255, 255, 255),
+            )
+            if item.get("thumbnail"):
+                embed.set_thumbnail(url=item["thumbnail"])
+            await interaction.response.send_message(embed=embed)
+        else:
+            await interaction.response.send_message("Tidak ada lagu yang sedang diputar~", ephemeral=True)
+        return
     player = get_player(interaction.guild)
     if player and player.current and (player.playing or player.paused):
         await interaction.response.send_message(
@@ -2192,6 +2313,18 @@ async def volume(interaction: discord.Interaction, level: int):
 
 async def toggle_efek(interaction: discord.Interaction, nama: str) -> None:
     """Nyalakan/matikan satu efek audio. Dipakai /8d, /slowed, /bassboost."""
+    # Selama mode ngobrol suara, musik diputar langsung lewat
+    # NgobrolVoiceClient (FFmpeg) — efek Lavalink tidak ada di jalur ini
+    # (disetujui Dika, 5 Des 2026). Tolak dengan jelas, jangan diam-diam.
+    if interaction.guild_id in ngobrol_sesi:
+        await interaction.response.send_message(
+            "Efek audio (8D/slowed/bassboost) tidak bisa dipakai selama mode "
+            "ngobrol suara — saat ngobrol, musik diputar langsung lewat voice, "
+            "bukan lewat Lavalink. Berhenti ngobrol dulu dengan /stopngobrol "
+            "kalau mau pakai efek~",
+            ephemeral=True,
+        )
+        return
     state = get_state(interaction.guild_id)
     player = get_player(interaction.guild)
     if not player or not player.connected:
@@ -2258,8 +2391,8 @@ async def autoplay_cmd(interaction: discord.Interaction):
 
 @bot.tree.command(name="leave", description="Bot keluar dari voice channel")
 async def leave(interaction: discord.Interaction):
-    # Mode ngobrol aktif: matikan dulu sesinya (putuskan recv + player),
-    # baru keluar.
+    # Mode ngobrol aktif: matikan dulu sesinya (putuskan recv; musik
+    # langsung ikut berhenti), baru keluar.
     if interaction.guild_id in ngobrol_sesi or interaction.guild_id in ngobrol_hybrid:
         await _akhiri_ngobrol(interaction.guild_id, tinggalkan_voice=True, paksa=True)
         reset_panel_musik(interaction.guild_id)
@@ -2348,13 +2481,20 @@ async def pastikan_player_suara(guild: discord.Guild,
     if player and player.connected and saluran_player and saluran_player.id == voice_channel.id:
         state.channel_teks = text_channel
         return player
-    # Mode ngobrol aktif tapi user pindah ke voice channel lain: matikan
-    # dulu mode ngobrolnya (koneksi voice harus pindah), lalu lanjut ke
-    # logika connect biasa di bawah.
+    # Mode ngobrol aktif: SATU voice session saja (NgobrolVoiceClient).
+    # Kalau user di channel yang SAMA dengan sesi ngobrol, Player Lavalink
+    # TIDAK BOLEH connect di sini — pemanggil (putar_dari_chat) seharusnya
+    # sudah bercabang ke jalur langsung (_putar_langsung_dari_chat). Guard
+    # ini pengaman terakhir (kembalikan None supaya pemanggil batal).
+    # Kalau user pindah ke voice channel LAIN, matikan dulu mode
+    # ngobrolnya, lalu lanjut ke logika connect biasa di bawah.
     if guild.id in ngobrol_sesi:
-        if saluran_player is None or saluran_player.id != voice_channel.id:
-            await _akhiri_ngobrol(guild.id, tinggalkan_voice=True, paksa=True)
-            player = get_player(guild)
+        hybrid = ngobrol_hybrid.get(guild.id)
+        recv = hybrid.get("recv") if hybrid else None
+        if recv is not None and recv.channel and recv.channel.id == voice_channel.id:
+            return None
+        await _akhiri_ngobrol(guild.id, tinggalkan_voice=True, paksa=True)
+        player = get_player(guild)
     # Player ada tapi tidak terhubung / di channel lain / state-nya basi:
     # putuskan dulu supaya state voice bersih (pola yang sama seperti
     # pastikan_player).
@@ -2420,6 +2560,15 @@ async def putar_dari_chat(guild: discord.Guild,
             "⏳ Lavalink belum terhubung — tunggu beberapa detik lalu coba lagi ya~"
         )
         return False
+    # Mode ngobrol aktif di channel yang sama: putar lewat jalur langsung
+    # (NgobrolVoiceClient + FFmpeg), BUKAN lewat Player Lavalink.
+    if guild.id in ngobrol_sesi:
+        hybrid = ngobrol_hybrid.get(guild.id)
+        recv = hybrid.get("recv") if hybrid else None
+        if recv is not None and recv.channel and recv.channel.id == voice_channel.id:
+            return await _putar_langsung_dari_chat(
+                guild, text_channel, requester, masukan
+            )
     player = await pastikan_player_suara(guild, voice_channel, text_channel)
     if not player:
         return False
@@ -3454,6 +3603,21 @@ async def ngomong(interaction: discord.Interaction, teks: str):
         )
         return
     await interaction.response.defer()
+    # Mode ngobrol aktif di channel yang sama: ucapkan lewat
+    # NgobrolVoiceClient (FFmpeg), BUKAN lewat Player Lavalink — dan
+    # jangan pakai logika auto-leave /ngomong (sesi ngobrol yang mengatur
+    # keluar). Tidak butuh Lavalink di jalur ini.
+    if interaction.guild_id in ngobrol_sesi:
+        hybrid = ngobrol_hybrid.get(interaction.guild_id)
+        recv = hybrid.get("recv") if hybrid else None
+        if recv is not None and recv.channel and recv.channel.id == interaction.user.voice.channel.id:
+            sesi = ngobrol_sesi[interaction.guild_id]
+            ok = await _putar_tts_lewat_recv(sesi, teks, interaction.user.id)
+            if ok:
+                await interaction.followup.send(f"🔊 \"{teks[:100]}\"")
+            else:
+                await interaction.followup.send("⚠️ Gagal membuat suara, coba lagi ya~")
+            return
     if not wavelink.Pool.nodes:
         await interaction.followup.send(
             "⏳ Lavalink belum terhubung — tunggu beberapa detik lalu coba lagi ya~",
@@ -3499,20 +3663,25 @@ async def ngomong(interaction: discord.Interaction, teks: str):
 # PCM di-downsample ke WAV 16kHz mono -> STT lewat Gemini (API yang SAMA
 # dengan /chat, tanpa layanan/key baru) -> teks masuk _jawab_chat yang
 # sudah ada (riwayat + nama per-user tetap berlaku) -> balasan diucapkan
-# lewat helper TTS bersama (_buat_track_tts, lengkap dengan intonasi emosi)
-# dan diputar lewat Lavalink seperti /ngomong.
+# lewat helper TTS bersama (intonasi emosi tetap jalan) dan diputar
+# LANGSUNG lewat NgobrolVoiceClient (FFmpegPCMAudio).
 #
-# KENAPA HYBRID: discord.py 2.7.1 tidak bisa menerima audio secara bawaan
-# (VoiceClient tidak punya receive). Satu guild hanya boleh punya SATU
-# voice client terdaftar (ConnectionState._voice_clients), jadi:
-#   - NgobrolVoiceClient (VoiceRecvClient) = voice client terdaftar,
-#     tugasnya MENDENGARKAN + meneruskan update voice ke Player manual.
-#   - Player wavelink dibuat MANUAL (bukan lewat channel.connect) dan
-#     didaftarkan ke node supaya /play dkk. tetap jalan di koneksi yang
-#     sama — musik + ngobrol bisa jalan bersamaan.
+# ARSITEKTUR SINGLE-VOICE-CLIENT (bypass 4006, 5 Des 2026): selama
+# /ngobrol aktif di sebuah guild, HANYA NgobrolVoiceClient yang memegang
+# voice session guild itu. Player wavelink/Lavalink TIDAK BOLEH connect
+# di guild tersebut selama ngobrol jalan — dulu Player manual "hybrid"
+# ikut memegang sesi yang sama dan Discord menutup voice WS dengan close
+# code 4006 ("session no longer valid") ~1 detik setelah connect.
+# Konsekuensinya (disetujui Dika, 5 Des 2026):
+#   - Musik saat ngobrol diputar langsung lewat NgobrolVoiceClient
+#     (FFmpeg + URL audio langsung via yt-dlp, antrean di NgobrolSesi).
+#   - Efek audio Lavalink (8D/slowed/bassboost) TIDAK bisa dipakai selama
+#     ngobrol — /8d, /slowed, /bassboost menolak dengan pesan yang jelas.
+#   - Setelah /stopngobrol, semua kembali normal (Lavalink boleh connect
+#     lagi, efek bisa dipakai lagi).
 # Masuk /ngobrol saat musik SUDAH jalan via Player biasa DITOLAK (ganti
 # voice client akan memutus musik). Alur yang didukung: /ngobrol dulu,
-# lalu /play jalan sambil ngobrol.
+# lalu /play jalan sambil ngobrol (jalur langsung).
 NGOBROL_JEDA_SUNYI = 0.8    # detik sunyi = ujaran dianggap selesai
 NGOBROL_MIN_BICARA = 0.5    # detik bicara minimal (lebih pendek = diabaikan: klik/napas)
 NGOBROL_MAKS_UJARAN = 30.0  # detik maks per ujaran (dipotong paksa)
@@ -3679,8 +3848,10 @@ class _DaveDecryptor(_BaseDecryptor):  # type: ignore[misc]
 
 class NgobrolVoiceClient(_BaseRecvClient):  # type: ignore[misc]
     """VoiceClient yang bisa MENDENGARKAN (voice receive) sekaligus
-    meneruskan update voice ke Player Lavalink manual (lihat
-    _buat_player_manual) supaya musik tetap jalan di koneksi yang sama.
+    MEMUTAR audio (TTS balasan + musik langsung, lewat VoiceClient.play +
+    FFmpegPCMAudio). Satu-satunya voice client di guild selama /ngobrol
+    aktif — Player Lavalink TIDAK dipakai di sini (single-voice-client,
+    5 Des 2026; Player manual dihapus karena memicu close 4006).
 
     DAVE AKTIF (default discord.py 2.7): _NgobrolConnectionState yang dulu
     mematikan DAVE sudah DIHAPUS — Discord menutup handshake voice dengan
@@ -3691,7 +3862,6 @@ class NgobrolVoiceClient(_BaseRecvClient):  # type: ignore[misc]
         super().__init__(client, channel)
         self._payload_state: dict | None = None
         self._payload_server: dict | None = None
-        self._ngobrol_player: wavelink.Player | None = None
 
     def listen(self, sink, *, after=None):
         super().listen(sink, after=after)
@@ -3704,14 +3874,21 @@ class NgobrolVoiceClient(_BaseRecvClient):  # type: ignore[misc]
         except Exception as e:
             print(f"[ngobrol] gagal pasang _DaveDecryptor (lanjut dekripsi klasik): {e}")
 
-    async def disconnect(self, *, force=True, cleanup=True, wait=False):
+    async def disconnect(self, *, force=False):
         # DIAGNOSTIK sementara (4 Des 2026, perbaikan-4): /ngobrol mati ~1 detik
         # setelah masuk voice walau dekripsi DAVE sudah jalan (dave-ok, tanpa
         # CryptoError di percobaan 4-5) — lacak SIAPA yang memanggil
         # disconnect() lewat stack trace, lalu jalankan seperti biasa.
         print("[ngobrol] DIAGNOSTIK disconnect() dipanggil; stack:")
         traceback.print_stack()
-        await super().disconnect(force=force, cleanup=cleanup, wait=wait)
+        # PERBAIKAN bug 'cleanup' (5 Des 2026): signature ini HARUS sama
+        # dengan VoiceClient.disconnect di discord.py 2.7.1 —
+        # disconnect(self, *, force=False). Dulu override ini memakai
+        # signature VoiceConnectionState.disconnect (force/cleanup/wait)
+        # lalu meneruskan cleanup=... ke super(), sehingga SELALU
+        # TypeError ("got an unexpected keyword argument 'cleanup'") dan
+        # recv tidak pernah terputus (/stopngobrol gagal).
+        await super().disconnect(force=force)
 
     async def on_voice_state_update(self, data):
         self._payload_state = data
@@ -3722,11 +3899,9 @@ class NgobrolVoiceClient(_BaseRecvClient):  # type: ignore[misc]
         # parent membersihkannya saat memproses update ini.
         mengharap_putus = getattr(self._connection, "_expecting_disconnect", False)
         await super().on_voice_state_update(data)
-        if self._ngobrol_player is not None:
-            try:
-                await self._ngobrol_player.on_voice_state_update(data)
-            except Exception as e:
-                print(f"[ngobrol] gagal teruskan voice state ke player: {e}")
+        # (Dulu update ini juga diteruskan ke Player manual — dihapus
+        # 5 Des 2026 bersama Player manualnya; tidak ada lagi yang
+        # perlu menerima update voice selain recv ini sendiri.)
         h = ngobrol_hybrid.get(self.guild.id)
         if h is not None:
             h["channel"] = getattr(self, "channel", h.get("channel"))
@@ -3738,11 +3913,6 @@ class NgobrolVoiceClient(_BaseRecvClient):  # type: ignore[misc]
     async def on_voice_server_update(self, data):
         self._payload_server = data
         await super().on_voice_server_update(data)
-        if self._ngobrol_player is not None:
-            try:
-                await self._ngobrol_player.on_voice_server_update(data)
-            except Exception as e:
-                print(f"[ngobrol] gagal teruskan voice server ke player: {e}")
 
 
 def _rms_s16le(frame: bytes) -> float:
@@ -3894,48 +4064,36 @@ class NgobrolSesi:
     # handshake ulang sebelum sesi dimatikan (perbaikan-6).
     putus_sejak: float = 0.0
     tugas_pemroses: asyncio.Task | None = None
-    track_balasan: list = field(default_factory=list)  # track TTS balasan yg lg jalan
-    event_balasan: asyncio.Event = field(default_factory=asyncio.Event)
-    # Lagu yang diinterupsi balasan TTS: (track, posisi_ms, was_paused).
-    lanjutkan: tuple | None = None
+    # --- Pemutaran langsung (single-voice-client, 5 Des 2026) ---
+    # Antrean musik yang diputar lewat NgobrolVoiceClient + FFmpeg
+    # (tanpa Lavalink). Item = {"judul","artis","url","stream_dari",
+    # "query","durasi","thumbnail","requester_id","stream_url"}.
+    # "url" = URL untuk ditampilkan; "stream_dari" = URL YouTube untuk
+    # yt-dlp (atau URL stream langsung googlevideo); "query" = kalau
+    # item baru berupa kata kunci (playlist) dan belum di-resolve.
+    antrean_langsung: list = field(default_factory=list)
+    # Lagu langsung yang sedang diputar (None kalau tidak ada / dijeda TTS).
+    lagu_langsung: dict | None = None
+    # True saat balasan TTS sedang diucapkan — pemutaran langsung ditahan
+    # (callback after tidak lanjut ke lagu berikut; lagu yang terpotong
+    # dimasukkan lagi ke depan antrean setelah TTS selesai).
+    tahan_langsung: bool = False
+    # Kunci supaya hanya satu task yang menjalankan _mainkan_langsung_berikutnya.
+    kunci_langsung: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 ngobrol_sesi: dict[int, NgobrolSesi] = {}
-# Per server: {"recv": NgobrolVoiceClient, "player": wavelink.Player, "channel": VoiceChannel}
+# Per server: {"recv": NgobrolVoiceClient, "channel": VoiceChannel}.
+# TIDAK ADA lagi "player" di sini (single-voice-client, 5 Des 2026):
+# Player Lavalink manual DIHAPUS — _buat_player_manual dihapus karena
+# kehadirannya di sesi yang sama yang memicu close 4006 dari Discord.
 ngobrol_hybrid: dict[int, dict] = {}
-
-
-async def _buat_player_manual(guild, channel, recv):
-    """Buat Player Lavalink manual (bukan lewat channel.connect) untuk
-    koneksi voice yang sudah dipegang NgobrolVoiceClient. Player ini
-    didaftarkan ke node supaya /play dkk. tetap jalan, lalu diberi ulang
-    payload voice terakhir supaya Lavalink tahu sesi voice-nya."""
-    try:
-        node = wavelink.Pool.get_node()
-    except Exception:
-        return None
-    player = wavelink.Player(bot, channel)
-    player._guild = guild
-    node._players[guild.id] = player
-    recv._ngobrol_player = player
-    # Replay payload voice terakhir yang diterima recv saat connect —
-    # tanpa ini Lavalink tidak tahu sesi voice-nya dan musik tidak jalan.
-    if recv._payload_state is not None:
-        try:
-            await player.on_voice_state_update(recv._payload_state)
-        except Exception as e:
-            print(f"[ngobrol] gagal replay voice state: {e}")
-    if recv._payload_server is not None:
-        try:
-            await player.on_voice_server_update(recv._payload_server)
-        except Exception as e:
-            print(f"[ngobrol] gagal replay voice server: {e}")
-    return player
 
 
 async def _siapkan_voice_ngobrol(guild, channel):
     """Siapkan koneksi voice untuk mode ngobrol. Mengembalikan hybrid
-    {"recv": ..., "player": ..., "channel": ...}. Kasus:
+    {"recv": ..., "channel": ...} — TIDAK ADA player (single-voice-client,
+    5 Des 2026). Kasus:
     A. Voice client sudah NgobrolVoiceClient & terhubung -> pakai lagi.
     B. Voice client Player tapi idle (tidak jalan, antrean kosong) ->
        disconnect Player dulu (tidak ada yang hilang), lalu connect baru.
@@ -3946,11 +4104,11 @@ async def _siapkan_voice_ngobrol(guild, channel):
     if isinstance(vc, NgobrolVoiceClient):
         if vc.is_connected():
             hybrid = ngobrol_hybrid.get(guild.id)
-            if hybrid is not None and hybrid.get("player") is not None:
+            if hybrid is not None and hybrid.get("recv") is vc:
                 return hybrid
-            # recv nyangkut tanpa hybrid (sesi lama) — buat player manual.
-            player = await _buat_player_manual(guild, channel, vc)
-            hybrid = {"recv": vc, "player": player, "channel": channel}
+            # recv nyangkut tanpa hybrid (sesi lama) — daftarkan ulang
+            # saja, tanpa membuat Player (dilarang saat ngobrol).
+            hybrid = {"recv": vc, "channel": channel}
             ngobrol_hybrid[guild.id] = hybrid
             return hybrid
         try:
@@ -4001,40 +4159,32 @@ async def _siapkan_voice_ngobrol(guild, channel):
             await asyncio.sleep(1.0)
     if recv is None:
         raise _NgobrolGagal(f"tidak bisa masuk voice channel: {galat_terakhir}")
-    # Tunggu payload voice (state + server) tiba di recv — Player manual
-    # butuh keduanya untuk terhubung ke Lavalink. Kalau telat, override
-    # di NgobrolVoiceClient tetap meneruskan update yang datang belakangan.
-    for _ in range(50):
-        if recv._payload_state is not None and recv._payload_server is not None:
-            break
-        await asyncio.sleep(0.1)
-    player = await _buat_player_manual(guild, channel, recv)
-    hybrid = {"recv": recv, "player": player, "channel": channel}
+    # TIDAK ADA lagi pembuatan Player manual di sini (single-voice-client):
+    # dulu _buat_player_manual me-replay payload voice ke Player Lavalink
+    # — dan Player itu yang memegang sesi voice kedua sehingga Discord
+    # menutup WS recv dengan 4006. Musik + TTS sekarang lewat recv ini.
+    hybrid = {"recv": recv, "channel": channel}
     ngobrol_hybrid[guild.id] = hybrid
-    if player is not None:
-        for _ in range(30):
-            if player.connected:
-                break
-            await asyncio.sleep(0.1)
-        if not player.connected:
-            print("[ngobrol] PERINGATAN: player manual belum connected setelah replay")
     return hybrid
 
 
 async def _akhiri_ngobrol(guild_id: int, *, tinggalkan_voice: bool = True,
                           paksa: bool = False, pesan: str | None = None):
     """Matikan mode ngobrol suara di server.
-    - tinggalkan_voice=True + tidak ada musik yang jalan -> bot keluar
-      dari voice (disconnect recv + hancurkan player manual).
-    - tinggalkan_voice=True + musik jalan + paksa=False -> mode ngobrol
-      mati tapi bot TETAP di channel (musik tidak putus).
-    - paksa=True -> keluar dari voice walau musik jalan (dipakai saat user
-      pindah channel lain atau /leave)."""
+    Arsitektur single-voice-client (5 Des 2026): HANYA NgobrolVoiceClient
+    yang memegang voice. Musik langsung + TTS hidup DI DALAM sesi ini,
+    jadi mematikan sesi = musik langsung ikut berhenti dan bot selalu
+    keluar dari voice (tidak ada lagi Player Lavalink yang perlu
+    dipertahankan seperti dulu).
+    - tinggalkan_voice=False: hanya matikan sesi (dipakai pengawas saat
+      voice sudah putus sendiri); recv sudah tidak terhubung.
+    - paksa: tidak lagi dipakai (dulu: keluar walau musik Lavalink jalan);
+      dipertahankan supaya pemanggil lama (/leave, pastikan_player) tidak
+      berubah."""
     sesi = ngobrol_sesi.pop(guild_id, None)
-    hybrid = ngobrol_hybrid.get(guild_id)
+    hybrid = ngobrol_hybrid.pop(guild_id, None)
     if sesi is not None:
         sesi.aktif = False
-        sesi.event_balasan.set()  # lepas task yang sedang menunggu balasan
         if sesi.tugas_pemroses is not None:
             sesi.tugas_pemroses.cancel()
         try:
@@ -4043,6 +4193,8 @@ async def _akhiri_ngobrol(guild_id: int, *, tinggalkan_voice: bool = True,
         except Exception:
             pass
         sesi.sibuk = False
+        sesi.antrean_langsung.clear()
+        sesi.lagu_langsung = None
     if pesan and sesi is not None:
         try:
             await sesi.channel_teks.send(pesan)
@@ -4050,25 +4202,12 @@ async def _akhiri_ngobrol(guild_id: int, *, tinggalkan_voice: bool = True,
             pass
     if not tinggalkan_voice or hybrid is None:
         return
-    player = hybrid.get("player")
-    musik_jalan = bool(
-        player is not None
-        and (player.playing or player.paused or len(player.queue) > 0)
-    )
-    if musik_jalan and not paksa:
-        return  # tetap di voice, musik jalan terus
-    ngobrol_hybrid.pop(guild_id, None)
     recv = hybrid.get("recv")
     if recv is not None:
         try:
             await recv.disconnect()
         except Exception as e:
             print(f"[ngobrol] gagal disconnect recv: {e}")
-    if player is not None:
-        try:
-            await player.disconnect()
-        except Exception as e:
-            print(f"[ngobrol] gagal disconnect player: {e}")
 
 
 async def _ngobrol_putus(guild_id: int):
@@ -4077,10 +4216,276 @@ async def _ngobrol_putus(guild_id: int):
     sesi = ngobrol_sesi.pop(guild_id, None)
     if sesi is not None:
         sesi.aktif = False
-        sesi.event_balasan.set()
         if sesi.tugas_pemroses is not None:
             sesi.tugas_pemroses.cancel()
     ngobrol_hybrid.pop(guild_id, None)
+
+
+# ---------- Pemutaran langsung saat ngobrol (single-voice-client) ----------
+# Semua audio saat /ngobrol aktif diputar lewat NgobrolVoiceClient
+# (discord.py VoiceClient.play + FFmpegPCMAudio) — TANPA Lavalink.
+# Butuh binary ffmpeg di container (lihat Dockerfile). Kalau ffmpeg tidak
+# ada, recv.play() gagal dan dicatat di log; sesi ngobrol tetap jalan
+# (mendengarkan + chat teks), hanya suaranya yang tidak keluar.
+
+
+def _filter_volume_ffmpeg(state) -> str:
+    """Satu-satunya penyesuaian audio FFmpeg saat ngobrol: volume.
+    Efek 8D/slowed/bassboost SENGAJA tidak dipetakan ke FFmpeg (disetujui
+    Dika, 5 Des 2026) — efek itu milik Lavalink dan tidak ada di jalur
+    langsung ini; /8d, /slowed, /bassboost menolak selama ngobrol."""
+    return f"volume={max(0, min(100, state.volume)) / 100:.2f}"
+
+
+def _sumber_ffmpeg_langsung(stream_url: str, state) -> discord.FFmpegPCMAudio:
+    """Sumber audio FFmpeg untuk satu URL stream. before_options membuat
+    FFmpeg menyambung ulang sendiri kalau stream HTTP terputus sebentar."""
+    return discord.FFmpegPCMAudio(
+        stream_url,
+        before_options="-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
+        options=f"-vn -af {_filter_volume_ffmpeg(state)}",
+    )
+
+
+def _item_langsung_dari_track(t: wavelink.Playable, requester_id: int = 0) -> dict:
+    """Ubah satu track hasil cari_track (Lavalink, hanya dipakai untuk
+    RESOLUSI) menjadi item antrean langsung. "url" untuk ditampilkan;
+    "stream_dari" adalah URL YouTube (t.uri) untuk yt-dlp — BUKAN
+    extras.url (untuk track Spotify itu URL spotify.com yang tidak bisa
+    di-stream yt-dlp). Kalau uri-nya sudah URL stream langsung
+    (googlevideo.com, hasil langkah yt-dlp di cari_track), dipakai apa adanya."""
+    info = info_track(t)
+    return {
+        "judul": info["judul"],
+        "artis": info["artis"],
+        "url": info["url"],
+        "stream_dari": t.uri or info["url"],
+        "query": None,
+        "durasi": info["durasi"],
+        "thumbnail": info["thumbnail"],
+        "requester_id": requester_id or info["requester_id"],
+        "stream_url": None,
+    }
+
+
+def _item_langsung_dari_query(judul: str, query: str, requester_id: int = 0) -> dict:
+    """Item antrean langsung yang belum di-resolve (mis. lagu playlist):
+    query-nya dicari lewat cari_track saat gilirannya tiba."""
+    return {
+        "judul": judul,
+        "artis": "",
+        "url": "",
+        "stream_dari": "",
+        "query": query,
+        "durasi": 0,
+        "thumbnail": "",
+        "requester_id": requester_id,
+        "stream_url": None,
+    }
+
+
+def _antrekan_langsung(sesi: NgobrolSesi, items: list[dict]) -> bool:
+    """Masukkan item ke antrean langsung. Kembalikan True kalau antrean
+    tadinya kosong dan tidak ada yang sedang diputar (item pertama akan
+    langsung diputar); False kalau masuk antrean di belakang."""
+    hybrid = ngobrol_hybrid.get(sesi.guild_id)
+    recv = hybrid.get("recv") if hybrid else None
+    mulai = (
+        not sesi.antrean_langsung
+        and sesi.lagu_langsung is None
+        and recv is not None
+        and not recv.is_playing()
+        and not recv.is_paused()
+        and not sesi.tahan_langsung  # TTS balasan jalan -> jangan klaim langsung mulai
+    )
+    sesi.antrean_langsung.extend(items)
+    if mulai:
+        asyncio.create_task(_mainkan_langsung_berikutnya(sesi))
+    return mulai
+
+
+async def _mainkan_langsung_berikutnya(sesi: NgobrolSesi):
+    """Mainkan lagu berikutnya dari antrean langsung via NgobrolVoiceClient.
+    Dipanggil saat lagu baru masuk antrean dan saat satu lagu habis
+    (callback after). Aman dipanggil berkali-kali: langsung kembali kalau
+    sesi mati / TTS sedang jalan / sudah ada yang diputar."""
+    try:
+        if not sesi.aktif:
+            return
+        async with sesi.kunci_langsung:
+            hybrid = ngobrol_hybrid.get(sesi.guild_id)
+            recv = hybrid.get("recv") if hybrid else None
+            if recv is None or not recv.is_connected():
+                return
+            if sesi.tahan_langsung:
+                return  # balasan TTS sedang diucapkan — jangan rebut audio
+            if sesi.lagu_langsung is not None:
+                return
+            if recv.is_playing() or recv.is_paused():
+                return
+            while sesi.antrean_langsung:
+                item = sesi.antrean_langsung.pop(0)
+                stream = item.get("stream_url")
+                if not stream:
+                    # Resolve dulu: query -> cari_track -> URL YouTube ->
+                    # yt-dlp (stream_url_youtube, pakai cookies YouTube).
+                    if item.get("query"):
+                        try:
+                            daftar, _ = await cari_track(item["query"])
+                        except Exception:
+                            daftar = []
+                        if not daftar:
+                            try:
+                                await sesi.channel_teks.send(
+                                    f"⚠️ **{item['judul']}** tidak ketemu — dilewati ya."
+                                )
+                            except Exception:
+                                pass
+                            continue
+                        t = daftar[0]
+                        info = info_track(t)
+                        item.update({
+                            "judul": info["judul"], "artis": info["artis"],
+                            "url": info["url"], "stream_dari": t.uri or info["url"],
+                            "durasi": info["durasi"], "thumbnail": info["thumbnail"],
+                        })
+                    sumber = item.get("stream_dari") or item.get("url") or ""
+                    if not sumber:
+                        continue
+                    if "googlevideo.com" in sumber:
+                        stream = sumber  # sudah URL stream langsung
+                    else:
+                        stream = await stream_url_youtube(sumber)
+                    if not stream:
+                        print(f"[ngobrol] gagal ambil stream untuk {item.get('judul')}")
+                        try:
+                            await sesi.channel_teks.send(
+                                f"⚠️ **{item['judul']}** gagal dimuat — dilewati ya."
+                            )
+                        except Exception:
+                            pass
+                        continue
+                    item["stream_url"] = stream
+                sesi.lagu_langsung = item
+
+                def _setelah(err, _sesi=sesi):
+                    if err:
+                        print(f"[ngobrol] error pemutaran langsung: {err}")
+                    _sesi.lagu_langsung = None
+                    if _sesi.aktif and not _sesi.tahan_langsung:
+                        asyncio.run_coroutine_threadsafe(
+                            _mainkan_langsung_berikutnya(_sesi), bot.loop
+                        )
+
+                try:
+                    sumber = _sumber_ffmpeg_langsung(stream, get_state(sesi.guild_id))
+                except Exception as e:
+                    # Gagal membuat sumber FFmpeg (mis. ffmpeg tidak ada):
+                    # jangan habiskan antrean — masalahnya sistemik.
+                    print(f"[ngobrol] gagal buat sumber FFmpeg (ffmpeg hilang?): {e}")
+                    sesi.lagu_langsung = None
+                    break
+                try:
+                    recv.play(sumber, after=_setelah)
+                except Exception as e:
+                    print(f"[ngobrol] gagal memutar langsung: {e}")
+                    sesi.lagu_langsung = None
+                    continue  # coba lagu berikutnya
+                try:
+                    teks_status = (
+                        f"♪ {item['judul']} - {item['artis']}" if item.get("artis")
+                        else f"♪ {item['judul']}"
+                    )
+                    await atur_status_voice(recv, teks_status)
+                    await sesi.channel_teks.send(
+                        f"Memutar **{item['judul']}** — {item['artis']}~" if item.get("artis")
+                        else f"Memutar **{item['judul']}**~"
+                    )
+                except Exception:
+                    pass
+                return
+    except Exception as e:
+        print(f"[ngobrol] gagal mainkan lagu berikutnya: {e}")
+        traceback.print_exc()
+
+
+async def _putar_langsung_dari_chat(guild: discord.Guild,
+                                    text_channel: discord.abc.Messageable,
+                                    requester: discord.Member,
+                                    masukan: str) -> bool:
+    """Versi putar_dari_chat untuk mode ngobrol: resolusi lagunya SAMA
+    (cari_track / ambil_spotify / cari_banyak — Lavalink hanya dipakai
+    untuk MENCARI, bukan memutar), tapi antreannya antrean langsung dan
+    pemutarannya lewat NgobrolVoiceClient. Mengembalikan True kalau lagu
+    berhasil masuk antrean."""
+    sesi = ngobrol_sesi.get(guild.id)
+    if sesi is None:
+        return False
+    requester_id = requester.id
+    items: list[dict] = []
+    total = 0
+    nama_pl: str | None = None
+    m = SPOTIFY_RE.search(masukan)
+    if m:
+        jenis, sid = m.group(1), m.group(2)
+        info_sp, nama_pl, _cover_pl = await ambil_spotify(jenis, sid)
+        if not info_sp:
+            await text_channel.send(
+                "Hmm, link Spotify-nya tidak bisa dibaca. Coba link track / playlist / album lain ya."
+            )
+            return False
+        total = len(info_sp)
+        hasil_cari = await cari_banyak([x["query"] for x in info_sp])
+        for info, t in zip(info_sp, hasil_cari):
+            if not t:
+                continue
+            items.append(_item_langsung_dari_track(t, requester_id))
+        if not items:
+            await text_channel.send(
+                "Tidak ketemu audio untuk lagu-lagu Spotify itu — Lavalink tidak "
+                "merespons. Coba lagi sebentar ya~"
+            )
+            return False
+    elif YOUTUBE_RE.search(masukan) or URL_RE.match(masukan):
+        daftar, nama_pl = await cari_track(masukan)
+        if not daftar:
+            await text_channel.send(
+                "Link-nya tidak bisa dibuka — mungkin sumbernya sedang memblokir "
+                "server bot. Coba link lain atau pakai judul lagunya~"
+            )
+            return False
+        daftar = daftar[:100]
+        items = [_item_langsung_dari_track(t, requester_id) for t in daftar]
+        total = len(items)
+    else:
+        daftar, _ = await cari_track(masukan)
+        if not daftar:
+            await text_channel.send(
+                f"Tidak ketemu audio untuk \"{masukan}\" di YouTube Music. "
+                "Coba lagi sebentar ya~"
+            )
+            return False
+        items = [_item_langsung_dari_track(daftar[0], requester_id)]
+        total = 1
+    mulai = _antrekan_langsung(sesi, items)
+    if len(items) == 1:
+        # Kalau langsung diputar, pengumumannya dikirim
+        # _mainkan_langsung_berikutnya saat lagu benar-benar mulai;
+        # kalau antre, beri tahu di sini.
+        if not mulai:
+            info = items[0]
+            await text_channel.send(
+                f"Ditambahkan ke antrean: **{info['judul']}** — {info['artis']}~"
+                if info.get("artis")
+                else f"Ditambahkan ke antrean: **{info['judul']}**~"
+            )
+    else:
+        tambahan = f" ({total - len(items)} tidak ketemu)" if total > len(items) else ""
+        await text_channel.send(
+            f"Nambahin playlist **{nama_pl or 'Playlist'}** ({len(items)} lagu) "
+            f"ke antrean~{tambahan}"
+        )
+    return True
 
 
 async def _loop_pemroses_ngobrol(sesi: NgobrolSesi):
@@ -4156,7 +4561,7 @@ async def _proses_ujaran(sesi: NgobrolSesi, user_id: int, pcm: bytes):
             )
         except Exception:
             pass
-        await _putar_balasan_ngobrol(sesi, user_id, teks_bersih)
+        await _putar_tts_lewat_recv(sesi, teks_bersih, user_id)
         if query_putar and guild is not None and member is not None:
             voice_state = member.voice
             vc = voice_state.channel if voice_state else None
@@ -4178,49 +4583,105 @@ async def _proses_ujaran(sesi: NgobrolSesi, user_id: int, pcm: bytes):
         sesi.sibuk_sejak = 0.0
 
 
-async def _putar_balasan_ngobrol(sesi: NgobrolSesi, user_id: int, teks: str):
-    """Ucapkan balasan chat di voice (jalur TTS yang sama seperti /ngomong,
-    lengkap dengan intonasi emosi). Kalau musik sedang jalan, musik
-    diinterupsi (lagu + posisi disimpan) lalu dilanjutkan lagi setelah
-    balasan selesai — lihat on_wavelink_track_end."""
-    guild = bot.get_guild(sesi.guild_id)
-    hybrid = ngobrol_hybrid.get(sesi.guild_id)
-    player = hybrid.get("player") if hybrid else get_player(guild)
-    if not player or not player.connected:
-        return
-    tracks = await _buat_track_tts(teks, user_id)
-    if not tracks:
-        print("[ngobrol] gagal membuat TTS balasan")
-        return
-    # Interupsi musik yang sedang jalan (simpan lagu + posisi + status jeda).
-    if player.playing or player.paused:
-        info = info_track(player.current) if player.current else None
-        if player.current is not None and not info["is_tts"]:
-            sesi.lanjutkan = (player.current, player.position, player.paused)
-        else:
-            sesi.lanjutkan = None
-    else:
-        sesi.lanjutkan = None
-    sesi.track_balasan = list(tracks)
-    sesi.event_balasan.clear()
-    try:
-        await player.play(tracks[0], paused=False)
-    except Exception as e:
-        print(f"[ngobrol] gagal memutar balasan: {e}")
-        sesi.track_balasan = []
-        return
-    for i, t in enumerate(tracks[1:]):
+async def _siapkan_audio_tts(teks: str) -> list[tuple[str, str | None]]:
+    """Siapkan audio TTS sebagai daftar (url, berkas_lokal) yang bisa
+    diputar LANGSUNG dengan FFmpegPCMAudio — tanpa Lavalink.
+    Jalur yang sama seperti _buat_track_tts (edge-tts GadisNeural +
+    intonasi emosi dulu, fallback Google TTS per potong), tapi hasilnya
+    URL mentah, bukan track Lavalink. Berkas lokal dihapus pemanggil
+    setelah selesai diputar."""
+    emosi = _deteksi_emosi_tts(teks)
+    prosodi = TTS_EMOSI[emosi]
+    if EDGE_TTS_OK:
+        nama_file = f"{uuid.uuid4().hex}.mp3"
+        path = os.path.join(TTS_DIR, nama_file)
         try:
-            player.queue.put_at(i, t)
-        except Exception:
-            pass
-    # Tunggu balasan selesai diucapkan (event diset di on_wavelink_track_end),
-    # maks. 120 detik — pengaman supaya sibuk tidak nyangkut selamanya.
+            os.makedirs(TTS_DIR, exist_ok=True)
+            await edge_tts.Communicate(
+                _rapikan_teks_tts(teks), TTS_VOICE,
+                pitch=prosodi["pitch"], rate=prosodi["rate"],
+                volume=prosodi["volume"],
+            ).save(path)
+            print(
+                f"[ngomong] emosi: {emosi} "
+                f"(pitch {prosodi['pitch']}, rate {prosodi['rate']}, "
+                f"volume {prosodi['volume']})"
+            )
+            return [(f"{_tts_base_url()}/tts/{nama_file}", path)]
+        except Exception as e:
+            print(f"[ngomong] edge-tts gagal: {e}")
+            _hapus_file_tts(path)
+    # Fallback: Google Translate TTS per potong (URL langsung, FFmpeg bisa baca).
+    return [
+        (_url_tts(pot), None)
+        for pot in _bagi_teks_tts(_rapikan_teks_tts(teks))
+    ]
+
+
+async def _putar_tts_lewat_recv(sesi: NgobrolSesi, teks: str, user_id: int) -> bool:
+    """Ucapkan teks di voice lewat NgobrolVoiceClient (FFmpegPCMAudio),
+    BUKAN lewat Lavalink (single-voice-client, 5 Des 2026). Intonasi
+    emosi tetap jalan (lewat _siapkan_audio_tts). Kalau musik langsung
+    sedang jalan, musik diinterupsi (lagunya disimpan) lalu dimasukkan
+    lagi ke depan antrean setelah balasan selesai — posisi lagu tidak
+    dipertahankan (mulai dari awal). Mengembalikan True kalau balasan
+    selesai diucapkan."""
+    hybrid = ngobrol_hybrid.get(sesi.guild_id)
+    recv = hybrid.get("recv") if hybrid else None
+    if recv is None or not recv.is_connected():
+        return False
+    daftar = await _siapkan_audio_tts(teks)
+    if not daftar:
+        print("[ngobrol] gagal membuat TTS balasan")
+        return False
+    # Interupsi musik langsung yang sedang jalan.
+    lanjut = sesi.lagu_langsung
+    sesi.lagu_langsung = None
+    sesi.tahan_langsung = True
+    berhasil = False
     try:
-        await asyncio.wait_for(sesi.event_balasan.wait(), timeout=120)
-    except asyncio.TimeoutError:
-        print("[ngobrol] timeout menunggu balasan selesai")
-    sesi.track_balasan = []
+        if recv.is_playing() or recv.is_paused():
+            recv.stop()
+            await asyncio.sleep(0.2)  # beri waktu thread audio berhenti
+        for url, berkas in daftar:
+            if not sesi.aktif:
+                break
+            selesai = asyncio.Event()
+
+            def _setelah(err, _ev=selesai):
+                if err:
+                    print(f"[ngobrol] TTS error: {err}")
+                bot.loop.call_soon_threadsafe(_ev.set)
+
+            try:
+                recv.play(
+                    discord.FFmpegPCMAudio(
+                        url,
+                        before_options="-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
+                        options="-vn",
+                    ),
+                    after=_setelah,
+                )
+            except Exception as e:
+                print(f"[ngobrol] gagal memutar TTS: {e}")
+                break
+            try:
+                await asyncio.wait_for(selesai.wait(), timeout=180)
+                berhasil = True
+            except asyncio.TimeoutError:
+                print("[ngobrol] timeout menunggu TTS selesai")
+                break
+            finally:
+                _hapus_file_tts(berkas)
+    finally:
+        sesi.tahan_langsung = False
+    # Lanjutkan lagu yang tadi diinterupsi (dari awal) + lagu yang masuk
+    # antrean selama TTS jalan.
+    if sesi.aktif:
+        if lanjut is not None:
+            sesi.antrean_langsung.insert(0, lanjut)
+        asyncio.create_task(_mainkan_langsung_berikutnya(sesi))
+    return berhasil
 
 
 @tasks.loop(seconds=10)
@@ -4266,6 +4727,26 @@ async def _jaga_ngobrol():
             print(f"[ngobrol] lepas kunci sibuk yang nyangkut (guild {guild_id})")
             sesi.sibuk = False
             sesi.sibuk_sejak = 0.0
+
+
+async def _defer_amankan(interaction: discord.Interaction) -> bool:
+    """Defer interaction dengan aman (dipakai /ngobrol).
+    Kalau interaction sudah di-acknowledge (HTTPException 40060 — mis.
+    dua replika bot sempat hidup bersamaan saat deploy, atau Discord
+    mengirim interaction yang sama dua kali), JANGAN crash: followup
+    tetap bisa dikirim karena interaction-nya memang sudah di-ack.
+    Kembalikan False hanya kalau defer gagal total karena sebab lain."""
+    if interaction.response.is_done():
+        return True
+    try:
+        await interaction.response.defer()
+        return True
+    except discord.HTTPException as e:
+        if getattr(e, "code", None) == 40060:
+            print("[ngobrol] defer 40060: interaction sudah di-acknowledge, lanjut ke followup")
+            return True
+        print(f"[ngobrol] defer gagal: {e}")
+        return False
 
 
 @bot.tree.command(
@@ -4320,7 +4801,8 @@ async def ngobrol(interaction: discord.Interaction):
             ephemeral=True,
         )
         return
-    await interaction.response.defer()
+    if not await _defer_amankan(interaction):
+        return
     channel = interaction.user.voice.channel
     try:
         hybrid = await _siapkan_voice_ngobrol(interaction.guild, channel)
@@ -4335,27 +4817,11 @@ async def ngobrol(interaction: discord.Interaction):
             ephemeral=True,
         )
         return
-    player = hybrid.get("player")
-    if player is None or not player.connected:
-        await interaction.followup.send(
-            "Aduh, koneksi musikku (Lavalink) lagi bermasalah — mode ngobrol "
-            "suara belum bisa jalan. Coba lagi bentar lagi ya~",
-            ephemeral=True,
-        )
-        try:
-            await hybrid["recv"].disconnect()
-        except Exception:
-            pass
-        ngobrol_hybrid.pop(interaction.guild.id, None)
-        return
-    # Terapkan efek + volume ke player manual (seperti pastikan_player).
+    # TIDAK ADA lagi gate player manual / terapkan volume+efek Lavalink:
+    # musik + TTS saat ngobrol diputar langsung lewat recv (FFmpeg);
+    # volume dipakai saat track langsung mulai (lihat _filter_volume_ffmpeg),
+    # efek tidak berlaku selama ngobrol (disetujui Dika, 5 Des 2026).
     state = get_state(interaction.guild_id)
-    try:
-        player.autoplay = wavelink.AutoPlayMode.partial
-        await player.set_volume(state.volume)
-        await terapkan_efek(player, state)
-    except Exception as e:
-        print(f"[ngobrol] gagal terapkan volume/efek: {e}")
     state.channel_teks = interaction.channel
     sink = _SinkNgobrol()
     sesi = NgobrolSesi(
@@ -4397,17 +4863,19 @@ async def stopngobrol(interaction: discord.Interaction):
             "Mode ngobrol suara lagi tidak aktif kok~", ephemeral=True
         )
         return
-    hybrid = ngobrol_hybrid.get(interaction.guild.id)
-    player = hybrid.get("player") if hybrid else None
-    musik_jalan = bool(
-        player is not None
-        and (player.playing or player.paused or len(player.queue) > 0)
+    # Musik langsung hidup di dalam sesi ngobrol (bukan Player terpisah),
+    # jadi /stopngobrol selalu mengakhiri musiknya juga dan bot keluar
+    # dari voice — tidak ada lagi opsi "tetap di voice karena musik jalan".
+    sesi = ngobrol_sesi.get(interaction.guild.id)
+    ada_musik = bool(
+        sesi is not None
+        and (sesi.lagu_langsung is not None or len(sesi.antrean_langsung) > 0)
     )
     await _akhiri_ngobrol(interaction.guild.id, tinggalkan_voice=True)
-    if musik_jalan:
+    if ada_musik:
         await interaction.response.send_message(
-            "Oke, mode ngobrol dimatiin — aku tetap di voice channel karena "
-            "musik lagi jalan~"
+            "Oke, mode ngobrol dimatiin — musiknya juga ikut berhenti, "
+            "aku keluar dari voice channel ya~"
         )
     else:
         await interaction.response.send_message(
@@ -4572,6 +5040,26 @@ async def playlist_putar(interaction: discord.Interaction, nama: str):
             ephemeral=True,
         )
         return
+    # Mode ngobrol aktif di channel yang sama: playlist masuk antrean
+    # langsung (item query di-resolve satu per satu saat gilirannya tiba),
+    # JANGAN panggil pastikan_player (Player Lavalink dilarang connect
+    # saat ngobrol).
+    if interaction.guild_id in ngobrol_sesi:
+        hybrid = ngobrol_hybrid.get(interaction.guild_id)
+        recv = hybrid.get("recv") if hybrid else None
+        if recv is not None and recv.channel and recv.channel.id == interaction.user.voice.channel.id:
+            sesi = ngobrol_sesi[interaction.guild_id]
+            items = [
+                _item_langsung_dari_query(
+                    lagu["judul"], lagu["query"], interaction.user.id
+                )
+                for lagu in data["lagu"]
+            ]
+            _antrekan_langsung(sesi, items)
+            await interaction.followup.send(
+                f"🎵 Memutar playlist **{nama_asli}** — {len(items)} lagu~"
+            )
+            return
     player = await pastikan_player(interaction)
     if not player:
         return
