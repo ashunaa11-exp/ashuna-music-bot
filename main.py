@@ -3671,6 +3671,15 @@ class NgobrolVoiceClient(_BaseRecvClient):  # type: ignore[misc]
         except Exception as e:
             print(f"[ngobrol] gagal pasang _DaveDecryptor (lanjut dekripsi klasik): {e}")
 
+    async def disconnect(self, *, force=True, cleanup=True, wait=False):
+        # DIAGNOSTIK sementara (4 Des 2026, perbaikan-4): /ngobrol mati ~1 detik
+        # setelah masuk voice walau dekripsi DAVE sudah jalan (dave-ok, tanpa
+        # CryptoError di percobaan 4-5) — lacak SIAPA yang memanggil
+        # disconnect() lewat stack trace, lalu jalankan seperti biasa.
+        print("[ngobrol] DIAGNOSTIK disconnect() dipanggil; stack:")
+        traceback.print_stack()
+        await super().disconnect(force=force, cleanup=cleanup, wait=wait)
+
     async def on_voice_state_update(self, data):
         self._payload_state = data
         await super().on_voice_state_update(data)
@@ -3683,6 +3692,7 @@ class NgobrolVoiceClient(_BaseRecvClient):  # type: ignore[misc]
         if h is not None:
             h["channel"] = getattr(self, "channel", h.get("channel"))
         if not data.get("channel_id"):
+            print(f"[ngobrol] DIAGNOSTIK voice state channel=None: {data}")
             # Bot dikeluarkan / dipindah paksa dari voice oleh Discord.
             asyncio.create_task(_ngobrol_putus(self.guild.id))
 
