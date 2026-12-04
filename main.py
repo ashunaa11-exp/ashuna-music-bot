@@ -2185,7 +2185,7 @@ def embed_bantuan() -> discord.Embed:
             "🎶 `/playlist lihat <nama>` • `/playlist daftar` — Lihat isi / semua playlist\n"
             "🎶 `/playlist hapus <nama>` • `/playlist hapuslagu <nama> <nomor>` — Hapus\n"
             "🎵 `/musiccard <nama> <lagu> [artis] [untuk] [spotify] [playlist]` — Buat music card JPG (nama + lagu favorit + foto profil Discord; opsional: QR link Spotify + nama playlist)\n"
-            "🔊 `/ngomong <teks>` — Bot ngomong di voice channel (suara wanita)\n"
+            "🔊 `/ngomong <teks>` — Bot ngomong di voice channel (suara wanita Indonesia, fasih; intonasi ikut emosi teks: senang/sedih/marah/semangat)\n"
             "💬 `/chat <pesan>` — Ngobrol dengan ATHENIA (AI: tengil, clingy, blak-blakan; kenal namamu, bisa minta lagu diputar)\n"
             "🧹 `/lupa` — Hapus ingatan obrolanmu dengan ATHENIA\n"
             "💬 `/setaichannel <channel>` — Atur channel AI: ATHENIA auto-balas semua pesan di channel itu tanpa /chat (1 channel per server; kenal nama tiap user, bisa minta lagu diputar; butuh izin Manage Server)\n"
@@ -2961,10 +2961,23 @@ async def musiccard(
 # ---------- Ngomong (TTS suara wanita) ----------
 # Suara utama: Microsoft Edge TTS, suara wanita Indonesia
 # id-ID-GadisNeural (lebih natural daripada Google Translate TTS).
-# Prosodi pilihan pengguna (varian B, "wanita usia 20-25 tahun"):
-# pitch +25Hz (~+12% dari nada dasar Gadis, lebih muda/cerah) dan
-# rate +5% (sedikit lebih cepat). Catatan: edge-tts hanya menerima
-# pitch dalam Hz (mis. "+25Hz"), bukan persen.
+# Suara ini DIPERTAHANKAN sebagai suara utama demi kefasihan Bahasa
+# Indonesia: suara Jepang (mis. ja-JP-NanamiNeural) membaca kalimat
+# Indonesia dengan aksen Jepang dan banyak kata terpotong, jadi tidak
+# cocok jadi suara utama bot yang ngomong Bahasa Indonesia.
+# Gaya yang dituju (permintaan user 4 Des 2026, dari sample suara
+# karakter anime wanita yang dikirimnya): perempuan muda, cerah,
+# ceria, bernada tinggi — TAPI gaya saja, bukan kloning. Sample itu
+# adalah suara karakter anime (hasil kerja voice actress, ada
+# pemiliknya) sehingga TIDAK BOLEH dikloning dan tidak ada layanan
+# voice cloning yang ditambahkan. Yang dipakai tetap suara stock
+# GadisNeural yang legal, dengan prosodi yang di-retune ke arah gaya
+# tersebut (lihat TTS_PITCH/TTS_RATE di bawah).
+# Prosodi dasar (4 Des 2026, menggantikan varian B +25Hz/+5%):
+# pitch +40Hz (~+20% dari nada dasar Gadis, lebih muda/cerah, masih
+# wajar dan tidak cempreng) dan rate +8% (sedikit lebih cepat/riang).
+# Catatan: edge-tts hanya menerima pitch dalam Hz (mis. "+40Hz"),
+# bukan persen. Volume menerima persen (mis. "+5%").
 # Intonasi mengikuti tanda baca secara alami karena GadisNeural adalah
 # suara neural — modelnya menaikkan nada di kalimat tanya (?),
 # memberi penekanan di seru (!), menurunkan nada di titik (.), dan
@@ -2974,18 +2987,112 @@ async def musiccard(
 # baca (tanda seru/tanya berulang diciutkan, baris baru jadi spasi,
 # kalimat terakhir dipastikan diakhiri tanda baca) supaya model
 # mendapat isyarat intonasi yang jelas.
+# Selain itu ada INTONASI BERBASIS EMOSI (lihat _deteksi_emosi_tts
+# dan TTS_EMOSI): emosi teks ditebak dengan heuristik ringan (kata
+# kunci Bahasa Indonesia + tanda baca + huruf kapital + emoji, tanpa
+# API call tambahan supaya /ngomong tetap cepat dan gratis), lalu
+# pitch/rate/volume digeser sesuai emosi — senang: lebih tinggi &
+# lebih cepat; sedih: lebih rendah & lebih pelan; marah: tegas &
+# sedikit lebih cepat; semangat: tinggi & cepat. Deteksi dilakukan
+# pada teks ASLI sebelum _rapikan_teks_tts, karena perapian itu
+# menciutkan "!!!" jadi "!" (isyarat emosi yang kuat akan hilang).
 # edge-tts menghasilkan file MP3 lokal, lalu file itu disajikan lewat
 # server HTTP kecil di bot ini supaya Lavalink bisa memutarnya
 # (Lavalink hanya bisa memutar dari URL). Alamat server diambil dari
 # RAILWAY_PRIVATE_DOMAIN (jaringan privat Railway antar service) atau
 # TTS_BASE_URL kalau diisi manual. Kalau edge-tts gagal (mis. layanan
 # Microsoft tidak terjangkau), fallback ke Google Translate TTS
-# per potong seperti sebelumnya — jadi bot tetap ngomong.
+# per potong seperti sebelumnya — jadi bot tetap ngomong (fallback ini
+# tidak memakai pemetaan emosi karena suaranya fixed).
 TTS_MAKS_KARAKTER = 500
 TTS_POTONG = 180
 TTS_VOICE = "id-ID-GadisNeural"
-TTS_PITCH = "+25Hz"
-TTS_RATE = "+5%"
+TTS_PITCH = "+40Hz"
+TTS_RATE = "+8%"
+TTS_VOLUME = "+0%"
+
+# Pemetaan emosi -> prosodi edge-tts (pitch/rate/volume).
+# "netral" memakai setelan dasar (TTS_PITCH/TTS_RATE/TTS_VOLUME).
+# Nilai dipilih supaya pergeserannya terasa tapi tidak ekstrem:
+# sedih turun sampai +15Hz (masih di atas nada dasar Gadis, jadi
+# tidak terdengar seperti suara lain), marah naik sedikit tapi
+# volumenya yang paling keras, semangat yang paling cepat.
+TTS_EMOSI = {
+    "senang": {"pitch": "+55Hz", "rate": "+12%", "volume": "+5%"},
+    "sedih": {"pitch": "+15Hz", "rate": "-8%", "volume": "-10%"},
+    "marah": {"pitch": "+30Hz", "rate": "+12%", "volume": "+10%"},
+    "semangat": {"pitch": "+50Hz", "rate": "+15%", "volume": "+5%"},
+    "netral": {"pitch": TTS_PITCH, "rate": TTS_RATE, "volume": TTS_VOLUME},
+}
+
+# Kata kunci emosi (Bahasa Indonesia, dicocokkan per kata).
+# "anjing" ada di marah karena biasa dipakai sebagai makian; kalau
+# dipakai sebagai candaan antar teman, skor senang dari kata lain
+# biasanya tetap menang karena skor dihitung, bukan sekali cocok.
+TTS_EMOSI_KATA = {
+    "senang": [
+        "senang", "bahagia", "gembira", "asyik", "asik", "seru", "hore",
+        "yey", "yeay", "yay", "hebat", "mantap", "keren", "lucu",
+        "gemas", "gemes", "suka", "cinta", "makasih", "terima kasih",
+        "akhirnya", "alhamdulillah", "haha", "hehe", "wkwk", "xixi",
+    ],
+    "sedih": [
+        "sedih", "kecewa", "sakit", "hancur", "nangis", "menangis",
+        "pilu", "galau", "rindu", "kangen", "maaf", "sendiri",
+        "capek", "lelah", "hiks", "huhu", "huhuhu",
+    ],
+    "marah": [
+        "marah", "kesal", "kesel", "benci", "sial", "brengsek",
+        "bodoh", "tolol", "jancok", "bangsat", "sialan", "dasar",
+        "nyebelin", "menyebalkan", "ngeselin", "anjing",
+    ],
+    "semangat": [
+        "semangat", "ayo", "gas", "gaskeun", "letsgo", "pasti bisa",
+        "jangan menyerah", "berjuang",
+    ],
+}
+TTS_EMOSI_EMOJI = {
+    "senang": ["😂", "😁", "😍", "🥰", "😄", "😆", "🤣"],
+    "sedih": ["😢", "😭", "💔", "🥺", "😞"],
+    "marah": ["😡", "🤬", "😤"],
+    "semangat": ["🔥", "💪", "🎉", "✨"],
+}
+
+
+def _deteksi_emosi_tts(teks: str) -> str:
+    """Tebak emosi teks untuk intonasi TTS (heuristik ringan, tanpa
+    API call). Mengembalikan salah satu: senang, sedih, marah,
+    semangat, netral. Skor: +2 per kata kunci emosi, +1 per emoji
+    emosi; tanda baca: '!' menambah senang+semangat, '!!!' (2x '!'
+    atau lebih) menambah ekstra, '...' menambah sedih, kata HURUF
+    KAPITAL menambah marah+semangat. Seri dimenangkan sesuai urutan
+    prioritas marah > semangat > senang > sedih."""
+    rendah = teks.lower()
+    skor = {"senang": 0, "sedih": 0, "marah": 0, "semangat": 0}
+    for emosi, kata_list in TTS_EMOSI_KATA.items():
+        for kata in kata_list:
+            if re.search(r"\b" + re.escape(kata) + r"\b", rendah):
+                skor[emosi] += 2
+    for emosi, emoji_list in TTS_EMOSI_EMOJI.items():
+        for emo in emoji_list:
+            if emo in teks:
+                skor[emosi] += 1
+    jumlah_seru = teks.count("!")
+    if jumlah_seru >= 2:
+        skor["senang"] += 2
+        skor["semangat"] += 2
+    elif jumlah_seru == 1:
+        skor["senang"] += 1
+        skor["semangat"] += 1
+    if "..." in teks or "…" in teks:
+        skor["sedih"] += 2
+    if re.search(r"\b[A-Z]{3,}\b", teks):
+        skor["marah"] += 2
+        skor["semangat"] += 1
+    for emosi in ("marah", "semangat", "senang", "sedih"):
+        if skor[emosi] > 0 and skor[emosi] == max(skor.values()):
+            return emosi
+    return "netral"
 TTS_DIR = os.getenv("TTS_DIR", "tts_cache")
 TTS_PORT = int(os.getenv("TTS_PORT", "8080"))
 
@@ -3053,15 +3160,26 @@ async def _bersihkan_tts():
 
 async def _buat_track_tts(teks: str, requester_id: int) -> list:
     """Buat track TTS untuk teks. Coba edge-tts (GadisNeural) dulu;
-    kalau gagal, fallback ke Google Translate TTS per potong."""
+    kalau gagal, fallback ke Google Translate TTS per potong.
+    Emosi ditebak dari teks ASLI (sebelum dirapikan) lalu prosodi
+    edge-tts digeser sesuai emosi (lihat TTS_EMOSI)."""
+    emosi = _deteksi_emosi_tts(teks)
+    prosodi = TTS_EMOSI[emosi]
     if EDGE_TTS_OK:
         nama_file = f"{uuid.uuid4().hex}.mp3"
         path = os.path.join(TTS_DIR, nama_file)
         try:
             os.makedirs(TTS_DIR, exist_ok=True)
             await edge_tts.Communicate(
-                _rapikan_teks_tts(teks), TTS_VOICE, pitch=TTS_PITCH, rate=TTS_RATE
+                _rapikan_teks_tts(teks), TTS_VOICE,
+                pitch=prosodi["pitch"], rate=prosodi["rate"],
+                volume=prosodi["volume"],
             ).save(path)
+            print(
+                f"[ngomong] emosi: {emosi} "
+                f"(pitch {prosodi['pitch']}, rate {prosodi['rate']}, "
+                f"volume {prosodi['volume']})"
+            )
             url = f"{_tts_base_url()}/tts/{nama_file}"
             daftar, _ = await cari_track(url)
             if daftar:

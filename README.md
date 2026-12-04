@@ -54,7 +54,7 @@ menolak kalau pemilik app tidak berlangganan Premium, jadi jangan andalkan.
 | `/music` | Bantuan |
 | `/help` | Bantuan — daftar semua command yang tersedia (sama seperti `/music`) |
 | `/musiccard <nama> <lagu> [artis] [untuk] [spotify] [playlist]` | Buat music card JPG ala kartu ID (nama + lagu favorit + foto profil Discord; opsional: artis, member lain, QR link Spotify, nama playlist) |
-| `/ngomong <teks>` | Bot ngomong di voice channel dengan suara wanita (TTS, maks. 500 karakter) |
+| `/ngomong <teks>` | Bot ngomong di voice channel dengan suara wanita Indonesia yang fasih (TTS, maks. 500 karakter; intonasi ikut emosi teks: senang/sedih/marah/semangat) |
 | `/chat <pesan>` | Ngobrol dengan ATHENIA (AI Gemini gratis; persona: tengil, clingy, blak-blakan; kenal namamu, bisa memutar musik kalau diminta; maks. 500 karakter) |
 | `/lupa` | Hapus ingatan obrolanmu dengan ATHENIA |
 | `/setaichannel <channel>` | Atur channel AI: ATHENIA auto-balas semua pesan di channel itu tanpa /chat (1 channel per server; kenal nama tiap user, bisa minta lagu diputar; butuh Manage Server) |
@@ -87,14 +87,36 @@ di-install lewat `Dockerfile`.
 
 `/ngomong <teks>` membuat bot berbicara di voice channel dengan suara wanita
 Indonesia yang natural (**Microsoft Edge TTS, suara `id-ID-GadisNeural`**,
-maks. 500 karakter). Prosodi diatur ke varian yang dipilih pengguna
-("wanita usia 20-25 tahun"): pitch `+25Hz` (lebih muda/cerah) dan rate
-`+5%` (sedikit lebih cepat). Intonasi mengikuti tanda baca secara alami
+maks. 500 karakter). Suara ini sengaja dipertahankan sebagai suara utama
+demi kefasihan Bahasa Indonesia: suara Jepang (mis. `ja-JP-NanamiNeural`)
+membaca kalimat Indonesia dengan aksen Jepang dan banyak kata terpotong,
+jadi tidak cocok jadi suara utama bot. Prosodi dasar di-retune ke arah
+gaya karakter anime wanita yang diminta pengguna (perempuan muda, cerah,
+ceria, bernada tinggi — gaya saja, BUKAN kloning suara karakter, yang
+tidak boleh): pitch `+40Hz` (lebih muda/cerah, masih wajar dan tidak
+cempreng) dan rate `+8%` (sedikit lebih cepat/riang).
+
+Selain itu ada **intonasi berbasis emosi**: emosi teks ditebak dengan
+heuristik ringan (kata kunci Bahasa Indonesia + tanda baca + huruf
+kapital + emoji, tanpa API call tambahan supaya tetap cepat dan gratis),
+lalu pitch/rate/volume edge-tts digeser sesuai emosi:
+
+| Emosi | Pitch | Rate | Volume |
+|---|---|---|---|
+| senang | +55Hz | +12% | +5% |
+| sedih | +15Hz | -8% | -10% |
+| marah | +30Hz | +12% | +10% |
+| semangat | +50Hz | +15% | +5% |
+| netral | +40Hz (dasar) | +8% (dasar) | +0% |
+
+Intonasi mengikuti tanda baca secara alami
 karena GadisNeural adalah suara neural — nadanya naik di kalimat tanya
 (`?`), memberi penekanan di seru (`!`), turun di titik (`.`), dan jeda
 di koma (`,`); teks dirapikan dulu (tanda seru/tanya berulang diciutkan,
 baris baru jadi spasi, kalimat terakhir dipastikan diakhiri tanda baca)
-supaya isyarat intonasinya jelas. Bot menghasilkan file MP3 dengan
+supaya isyarat intonasinya jelas (deteksi emosi sendiri dilakukan pada
+teks asli sebelum dirapikan, supaya isyarat kuat seperti `!!!` tidak
+hilang). Bot menghasilkan file MP3 dengan
 `edge-tts`, lalu menyajikannya lewat server HTTP kecil di bot (port
 `TTS_PORT`, default 8080) supaya Lavalink bisa memutarnya; alamat server
 diambil dari `RAILWAY_PRIVATE_DOMAIN` (jaringan privat Railway) atau
