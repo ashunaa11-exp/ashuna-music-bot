@@ -88,7 +88,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
-# edge-tts dipakai /ngomong (suara wanita NanamiNeural, gaya anime).
+# edge-tts dipakai /ngomong (suara wanita GadisNeural, di-retune gaya anime).
 # Di-import defensif supaya bot tetap jalan kalau dependensinya belum ada
 # (saat itu /ngomong fallback ke Google Translate TTS).
 try:
@@ -3239,28 +3239,27 @@ async def musiccard(
 
 
 # ---------- Ngomong (TTS suara wanita) ----------
-# Suara utama: Microsoft Edge TTS, suara wanita Jepang
-# ja-JP-NanamiNeural — suara anime stock yang legal (dipakai juga
-# oleh bot-bot lain yang bersuara anime).
-# GANTI SUARA (permintaan user 5 Des 2026, "pakai suara anime",
-# "kaya suara Marin Kitagawa"): sebelumnya id-ID-GadisNeural demi
-# kefasihan Bahasa Indonesia. Sekarang Nanami, dengan prosodi
-# di-retune ke arah Marin: nada tinggi, cerah, ceria, energetik —
-# GAYA saja, bukan kloning. Suara Marin Kitagawa adalah hasil kerja
-# voice actress (ada pemiliknya) sehingga TIDAK BOLEH dikloning dan
-# tidak ada layanan voice cloning yang ditambahkan; bot yang memakai
-# suara Marin langsung memakai kloning tanpa izin (rawan takedown).
-# Konsekuensi yang diterima user: Nanami membaca kalimat Indonesia
-# dengan aksen Jepang dan sesekali kata terpotong — itu harga suara
-# anime. Kalau user minta balik ke Gadis, kembalikan TTS_VOICE ke
-# "id-ID-GadisNeural" dan TTS_PITCH/TTS_RATE ke "+40Hz"/"+8%".
-# Prosodi dasar (Nanami "tinggi"): pitch +50Hz dan rate +10%
-# (lebih tinggi/cepat dari setelan Gadis +40Hz/+8%, biar bernada
-# anime yang cerah; emosi "senang"/"semangat" tetap di +55Hz,
-# batas atas yang sudah terbukti jalan di produksi).
-# Catatan: edge-tts hanya menerima pitch dalam Hz (mis. "+40Hz"),
+# Suara utama: Microsoft Edge TTS, suara wanita Indonesia
+# id-ID-GadisNeural — di-retune ke gaya anime.
+# RIWAYAT SUARA: Gadis (+40Hz/+8%) sejak 4 Des 2026 demi kefasihan
+# Bahasa Indonesia; sempat diganti ke ja-JP-NanamiNeural (5 Des 2026,
+# "pakai suara anime", "kaya suara Marin Kitagawa") karena Nanami
+# adalah satu-satunya suara anime stock yang legal — TAPI Nanami
+# membaca Bahasa Indonesia dengan aksen Jepang dan kata terpotong.
+# Permintaan user 5 Des 2026 00:38 WIB: "buat bahasa indonesia nya
+# lancar banget tapi kaya suara anime". JALAN TENGAH: kembali ke
+# Gadis (satu-satunya suara perempuan Indonesia di edge-tts, jadi
+# pelafalan 100% lancar) tapi prosodinya didorong jauh ke arah
+# anime — nada lebih tinggi, lebih cepat, lebih ceria. Gaya anime
+# di sini datang dari prosodi, bukan dari suara karakter tertentu:
+# suara Marin Kitagawa adalah hasil kerja voice actress (ada
+# pemiliknya) sehingga TIDAK BOLEH dikloning dan tidak ada layanan
+# voice cloning yang ditambahkan.
+# Prosodi dasar (Gadis "anime"): pitch +50Hz dan rate +12%
+# (naik dari +40Hz/+8%; lebih muda, cerah, dan riang).
+# Catatan: edge-tts hanya menerima pitch dalam Hz (mis. "+50Hz"),
 # bukan persen. Volume menerima persen (mis. "+5%").
-# Intonasi mengikuti tanda baca secara alami karena NanamiNeural adalah
+# Intonasi mengikuti tanda baca secara alami karena GadisNeural adalah
 # suara neural — modelnya menaikkan nada di kalimat tanya (?),
 # memberi penekanan di seru (!), menurunkan nada di titik (.), dan
 # jeda di koma (,). Tag SSML seperti <break> TIDAK bisa disisipkan
@@ -3288,23 +3287,23 @@ async def musiccard(
 # tidak memakai pemetaan emosi karena suaranya fixed).
 TTS_MAKS_KARAKTER = 500
 TTS_POTONG = 180
-TTS_VOICE = "ja-JP-NanamiNeural"
+TTS_VOICE = "id-ID-GadisNeural"
 TTS_PITCH = "+50Hz"
-TTS_RATE = "+10%"
+TTS_RATE = "+12%"
 TTS_VOLUME = "+0%"
 
 # Pemetaan emosi -> prosodi edge-tts (pitch/rate/volume).
 # "netral" memakai setelan dasar (TTS_PITCH/TTS_RATE/TTS_VOLUME).
 # Nilai dipilih supaya pergeserannya terasa tapi tidak ekstrem:
-# sedih turun sampai +25Hz (masih di atas nada dasar, jadi tidak
+# sedih turun sampai +30Hz (masih di atas nada dasar, jadi tidak
 # terdengar seperti suara lain), marah naik sedikit tapi volumenya
 # yang paling keras, semangat yang paling cepat. Pitch emosi dijaga
 # tetap <= +55Hz (batas yang sudah terbukti jalan di produksi).
 TTS_EMOSI = {
     "senang": {"pitch": "+55Hz", "rate": "+14%", "volume": "+5%"},
-    "sedih": {"pitch": "+25Hz", "rate": "-8%", "volume": "-10%"},
+    "sedih": {"pitch": "+30Hz", "rate": "-8%", "volume": "-10%"},
     "marah": {"pitch": "+45Hz", "rate": "+12%", "volume": "+10%"},
-    "semangat": {"pitch": "+55Hz", "rate": "+15%", "volume": "+5%"},
+    "semangat": {"pitch": "+55Hz", "rate": "+16%", "volume": "+5%"},
     "netral": {"pitch": TTS_PITCH, "rate": TTS_RATE, "volume": TTS_VOLUME},
 }
 
@@ -3442,7 +3441,7 @@ async def _bersihkan_tts():
 
 
 async def _buat_track_tts(teks: str, requester_id: int) -> list:
-    """Buat track TTS untuk teks. Coba edge-tts (NanamiNeural) dulu;
+    """Buat track TTS untuk teks. Coba edge-tts (GadisNeural) dulu;
     kalau gagal, fallback ke Google Translate TTS per potong.
     Emosi ditebak dari teks ASLI (sebelum dirapikan) lalu prosodi
     edge-tts digeser sesuai emosi (lihat TTS_EMOSI)."""
@@ -4589,7 +4588,7 @@ async def _proses_ujaran(sesi: NgobrolSesi, user_id: int, pcm: bytes):
 async def _siapkan_audio_tts(teks: str) -> list[tuple[str, str | None]]:
     """Siapkan audio TTS sebagai daftar (url, berkas_lokal) yang bisa
     diputar LANGSUNG dengan FFmpegPCMAudio — tanpa Lavalink.
-    Jalur yang sama seperti _buat_track_tts (edge-tts NanamiNeural +
+    Jalur yang sama seperti _buat_track_tts (edge-tts GadisNeural +
     intonasi emosi dulu, fallback Google TTS per potong), tapi hasilnya
     URL mentah, bukan track Lavalink. Berkas lokal dihapus pemanggil
     setelah selesai diputar."""
