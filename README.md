@@ -56,6 +56,8 @@ menolak kalau pemilik app tidak berlangganan Premium, jadi jangan andalkan.
 | `/musiccard <nama> <lagu> [artis] [untuk] [spotify] [playlist]` | Buat music card JPG ala kartu ID (nama + lagu favorit + foto profil Discord; opsional: artis, member lain, QR link Spotify, nama playlist) |
 | `/ngomong <teks>` | Bot ngomong di voice channel dengan suara wanita Indonesia yang fasih (TTS, maks. 500 karakter; intonasi ikut emosi teks: senang/sedih/marah/semangat) |
 | `/chat <pesan>` | Ngobrol dengan ATHENIA (AI Gemini gratis; persona: tengil, clingy, blak-blakan; kenal namamu, bisa memutar musik kalau diminta; maks. 500 karakter) |
+| `/ngobrol` | Ngobrol SUARA dengan ATHENIA di voice channel (bot mendengarkan & menjawab pakai suara; balasan butuh beberapa detik karena dengar → mikir → jawab; /play tetap jalan sambil ngobrol) |
+| `/stopngobrol` | Berhenti mode ngobrol suara (bot keluar dari voice kalau tidak ada musik; kalau musik jalan, bot tetap di channel) |
 | `/lupa` | Hapus ingatan obrolanmu dengan ATHENIA |
 | `/setaichannel <channel>` | Atur channel AI: ATHENIA auto-balas semua pesan di channel itu tanpa /chat (1 channel per server; kenal nama tiap user, bisa minta lagu diputar; butuh Manage Server) |
 | `/aichannel` | Lihat channel AI yang sedang aktif di server ini |
@@ -171,6 +173,45 @@ ikut hilang kalau bot di-redeploy (sama seperti playlist). Supaya bot
 bisa membaca isi pesan, **Message Content intent** harus aktif di
 Developer Portal (Bot → Privileged Gateway Intents) dan
 `intents.message_content = True` di kode.
+
+## Ngobrol suara (`/ngobrol`)
+
+`/ngobrol` membuat ATHENIA jadi lawan ngobrol di voice channel: kamu
+bicara pakai suara, bot mendengarkan dan menjawab pakai suara. Caranya:
+masuk ke voice channel, jalankan `/ngobrol`, lalu langsung ngomong saja.
+Berhenti dengan `/stopngobrol` (bot keluar dari voice kalau tidak ada
+musik; kalau musik sedang diputar, bot tetap di channel tapi mode
+ngobrolnya mati). Satu sesi ngobrol per server; sesi mati otomatis kalau
+voice channel kosong (tinggal bot sendiri) atau bot di-disconnect.
+
+Alurnya: suara tiap user ditangkap lewat voice receive
+(`discord-ext-voice-recv`) → deteksi sunyi berbasis energi menentukan
+kapan ujaran selesai (bicara < 0,5 detik diabaikan; maks. 30 detik per
+ujaran) → audio diubah jadi WAV 16kHz mono → ditranskripsi oleh Gemini
+(API dan model yang **sama** dengan `/chat`, tanpa layanan STT / API key
+baru) → teks masuk ke chat AI yang sama (ingatan + nama per-user tetap
+berlaku, jadi dua orang bergantian ngobrol tidak tertukar) → balasan
+diucapkan lewat TTS yang sama seperti `/ngomong` (lengkap dengan
+intonasi emosi: senang/sedih/marah/semangat) dan diputar lewat Lavalink.
+Obrolan juga ditampilkan di text channel (apa yang didengar + jawabannya).
+Kalau diminta lagu ("putar lagu ..."), bot memutarnya seperti `/chat`.
+
+Catatan penting:
+- **Balasan butuh beberapa detik** per giliran (dengar → transkripsi →
+  mikir → ucapkan). Sambil bot menjawab, ujaran baru dibuang — tunggu
+  bot selesai ngomong dulu.
+- Kalau musik sedang jalan, balasan TTS menginterupsi lagu sebentar, lalu
+  lagunya dilanjutkan lagi dari posisi yang sama setelah balasan selesai.
+- `/ngobrol` **ditolak** kalau musik sudah jalan lewat Player biasa
+  (ganti voice client akan memutus musik) — `/stop` dulu, baru `/ngobrol`,
+  habis itu `/play` lagi (musik tetap jalan sambil ngobrol).
+- Syarat environment: `discord-ext-voice-recv` + `davey` (di
+  `requirements.txt`) dan `libopus0` (di `Dockerfile`, untuk decode Opus).
+  Kalau tidak ada, `/ngobrol` menolak dengan pesan yang jelas.
+  Enkripsi E2EE Discord (DAVE) dimatikan paksa ke sesi klasik supaya
+  library voice receive bisa mendekripsi audio (negosiasi protokol yang
+  sah, bukan pemalsuan) — kalau di live tidak ada audio yang masuk, DAVE
+  adalah hal pertama yang perlu dicek di log.
 
 `/play` menerima:
 - Link **track Spotify** — 1 lagu
