@@ -3,7 +3,7 @@ wavelink==3.5.2
 spotipy>=2.24.0
 python-dotenv>=1.0.0
 PyNaCl>=1.5.0
-davey>=0.1.0
+davey==0.1.5  # JANGAN naik ke 0.2.x: di 0.2.0 process_commit/process_welcome tidak lagi mengaktifkan kunci, tapi discord.py 2.7.1 tidak pernah memanggil prepare/execute_transition — akibatnya dave_session.ready tidak pernah True, can_encrypt False selamanya, dan audio DAVE tidak bisa didekripsi (OpusError: corrupted stream). 0.1.5 sudah terverifikasi API-nya (decrypt/ready/MediaType.audio sama).
 discord-ext-voice-recv==0.5.2a179
 yt-dlp>=2024.1.0
 Pillow>=11.0.0

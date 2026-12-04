@@ -3543,18 +3543,44 @@ class _DaveDecryptor(_BaseDecryptor):  # type: ignore[misc]
     dari hasil dekripsi klasik seperti yang dilakukan method parent —
     extension di-parse belakangan dari hasil DAVE-decrypt.
     Kalau DAVE belum aktif (can_encrypt False), perilakunya identik dengan
-    parent (delegasi penuh). RTCP tidak disentuh (tetap klasik)."""
+    parent (delegasi penuh). RTCP tidak disentuh (tetap klasik).
+    PENGAMAN (4 Des 2026): kalau DAVE sudah dinegosiasikan (protocol_version
+    > 0) tapi sesi MLS belum siap, paketnya tetap terenkripsi MLS — hasil
+    dekripsi klasik BUKAN Opus dan akan membunuh decoder voice-recv
+    (OpusError: corrupted stream, router mati, sesi ngobrol putus). Karena
+    itu paket dalam kondisi ini DIBUANG (CryptoError — reader menangkap dan
+    lanjut) alih-alih diteruskan. Penyebab sesi tidak siap di davey 0.2.0
+    adalah breaking change (lihat pin davey==0.1.5 di requirements.txt)."""
 
     def __init__(self, mode, secret_key, voice_client):
         super().__init__(mode, secret_key)
         self._voice_client = voice_client
+        self._log_dave_tahap: set = set()
         # PacketDecryptor.__init__ mengisi atribut instance decrypt_rtp
         # dengan method klasik per-mode; ganti dengan dispatcher kita.
         self.decrypt_rtp = self._decrypt_rtp_dave  # type: ignore[method-assign]
 
+    def _log_dave(self, packet, tahap, info=""):
+        """Log diagnostik SEKALI per tahap (paket pertama tiap tahap) supaya
+        dari log ketahuan apakah sesi DAVE siap dan dekripsi menghasilkan
+        Opus yang valid — tanpa membanjiri log."""
+        if tahap in self._log_dave_tahap:
+            return
+        self._log_dave_tahap.add(tahap)
+        conn = self._voice_client._connection
+        dave = getattr(conn, "dave_session", None)
+        print(
+            f"[ngobrol][dave] {tahap}: mode={self.mode} "
+            f"proto={getattr(conn, 'dave_protocol_version', '?')} "
+            f"can_encrypt={getattr(conn, 'can_encrypt', '?')} "
+            f"ready={getattr(dave, 'ready', '?') if dave is not None else '-'} "
+            f"ssrc={packet.ssrc} {info}"
+        )
+
     def _decrypt_rtp_dave(self, packet):
         conn = self._voice_client._connection
         dave = getattr(conn, "dave_session", None)
+        proto = getattr(conn, "dave_protocol_version", 0) or 0
         if dave is not None and getattr(conn, "can_encrypt", False):
             mentah = self._dekripsi_klasik_tanpa_ext(packet)
             pengirim = self._voice_client._ssrc_to_id.get(packet.ssrc)
@@ -3568,7 +3594,15 @@ class _DaveDecryptor(_BaseDecryptor):  # type: ignore[misc]
             if packet.extended:
                 offset = packet.update_ext_headers(polos)
                 polos = polos[offset:]
+            self._log_dave(packet, "dave-ok", f"len={len(polos)} head={polos[:4].hex()}")
             return polos
+        if proto > 0:
+            # DAVE dinegosiasikan tapi sesi MLS belum siap: paketnya
+            # terenkripsi MLS, jadi hasil dekripsi klasik BUKAN Opus dan
+            # akan membunuh decoder (OpusError: corrupted stream).
+            # Buang paketnya — reader menangkap CryptoError dan lanjut.
+            self._log_dave(packet, "dave-belum-siap", "paket dibuang")
+            raise CryptoError("DAVE: sesi belum siap")
         return getattr(self, "_decrypt_rtp_" + self.mode)(packet)
 
     def _dekripsi_klasik_tanpa_ext(self, packet):
@@ -3615,6 +3649,7 @@ class NgobrolVoiceClient(_BaseRecvClient):  # type: ignore[misc]
             reader = self._reader
             if reader is not None and getattr(reader, "decryptor", None) is not None:
                 reader.decryptor = _DaveDecryptor(self.mode, bytes(self.secret_key), self)
+                print(f"[ngobrol] _DaveDecryptor terpasang (mode={self.mode})")
         except Exception as e:
             print(f"[ngobrol] gagal pasang _DaveDecryptor (lanjut dekripsi klasik): {e}")
 

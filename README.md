@@ -212,6 +212,11 @@ Catatan penting:
   menutup handshake voice dengan error 4017 kalau DAVE dimatikan (insiden
   4 Des 2026). Dekripsi DAVE ditangani `_DaveDecryptor` di `main.py`
   (dekripsi klasik dulu, lalu `davey.DaveSession.decrypt`).
+  **Penting: `davey` di-pin ke `==0.1.5`** — di 0.2.0 sesi DAVE tidak pernah
+  siap (`ready` selalu False) karena discord.py 2.7.1 tidak memanggil
+  `prepare/execute_transition`, sehingga audio tidak bisa didekripsi dan
+  sesi ngobrol mati dengan `OpusError: corrupted stream` (insiden 4 Des
+  2026 20:05–20:07 WIB). Jangan naikkan versinya tanpa menguji ulang.
 
 `/play` menerima:
 - Link **track Spotify** — 1 lagu
