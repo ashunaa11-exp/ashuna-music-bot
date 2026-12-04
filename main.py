@@ -3538,10 +3538,13 @@ class _DaveDecryptor(_BaseDecryptor):  # type: ignore[misc]
     Dengan DAVE aktif, paket audio punya DUA lapis enkripsi: lapis luar
     klasik (xsalsa20/aead, secret_key sesi) + lapis dalam DAVE (MLS,
     kunci per-pengirim). voice-recv 0.5.2 hanya membuka lapis luar; kelas
-    ini membuka lapis dalamnya lewat davey.DaveSession.decrypt. Header
-    extension ikut terenkripsi DAVE, jadi extension TIDAK boleh di-parse
-    dari hasil dekripsi klasik seperti yang dilakukan method parent —
-    extension di-parse belakangan dari hasil DAVE-decrypt.
+    ini membuka lapis dalamnya lewat davey.DaveSession.decrypt.
+    URUTAN LAPIS (dikoreksi 4 Des 2026 setelah CryptoError massal di semua
+    paket): header extension RTP (mis. audio power) BUKAN bagian dari
+    frame DAVE — dia menempel di antara lapis klasik dan lapis DAVE. Jadi
+    extension harus di-parse/dibuang dari hasil dekripsi KLASIK dulu,
+    BARU dave.decrypt dipanggil dengan frame DAVE murni. Kalau extension
+    ikut diteruskan ke dave.decrypt, dekripsi gagal di semua paket.
     Kalau DAVE belum aktif (can_encrypt False), perilakunya identik dengan
     parent (delegasi penuh). RTCP tidak disentuh (tetap klasik).
     PENGAMAN (4 Des 2026): kalau DAVE sudah dinegosiasikan (protocol_version
@@ -3583,17 +3586,31 @@ class _DaveDecryptor(_BaseDecryptor):  # type: ignore[misc]
         proto = getattr(conn, "dave_protocol_version", 0) or 0
         if dave is not None and getattr(conn, "can_encrypt", False):
             mentah = self._dekripsi_klasik_tanpa_ext(packet)
+            # URUTAN PENTING: header extension RTP BUKAN bagian dari frame
+            # DAVE — dia menempel di antara lapis klasik dan lapis DAVE.
+            # Buang dulu dari hasil dekripsi klasik, baru dave.decrypt.
+            # (Sebelumnya extension ikut diteruskan ke dave.decrypt dan
+            # dekripsi gagal di SEMUA paket — 176x CryptoError, sesi mati.)
+            if packet.extended:
+                offset = packet.update_ext_headers(mentah)
+                mentah = mentah[offset:]
             pengirim = self._voice_client._ssrc_to_id.get(packet.ssrc)
             if pengirim is None:
+                self._log_dave(
+                    packet, "ssrc-tidak-dikenal",
+                    f"dikenal={len(self._voice_client._ssrc_to_id)}",
+                )
                 raise CryptoError("DAVE: ssrc pengirim tidak dikenal")
             try:
                 polos = dave.decrypt(pengirim, davey.MediaType.audio, mentah)
             except Exception as e:
+                self._log_dave(
+                    packet, "dave-gagal",
+                    f"{type(e).__name__}: {e} len={len(mentah)} "
+                    f"head={mentah[:6].hex()}",
+                )
                 raise CryptoError(f"DAVE decrypt gagal: {e}") from e
             polos = bytes(polos)
-            if packet.extended:
-                offset = packet.update_ext_headers(polos)
-                polos = polos[offset:]
             self._log_dave(packet, "dave-ok", f"len={len(polos)} head={polos[:4].hex()}")
             return polos
         if proto > 0:
@@ -3607,8 +3624,9 @@ class _DaveDecryptor(_BaseDecryptor):  # type: ignore[misc]
 
     def _dekripsi_klasik_tanpa_ext(self, packet):
         """Dekripsi lapis luar klasik TANPA menangani header extension
-        (extension ikut terenkripsi DAVE — di-parse belakangan dari hasil
-        DAVE-decrypt). Meniru _decrypt_rtp_* parent per mode."""
+        (extension di-parse/dibuang pemanggil dari hasil ini, SEBELUM
+        dave.decrypt — lihat _decrypt_rtp_dave). Meniru _decrypt_rtp_*
+        parent per mode."""
         if self.mode == "aead_xchacha20_poly1305_rtpsize":
             packet.adjust_rtpsize()
             nonce = bytearray(24)
