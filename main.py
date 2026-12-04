@@ -3567,10 +3567,33 @@ class _DaveDecryptor(_BaseDecryptor):  # type: ignore[misc]
     def __init__(self, mode, secret_key, voice_client):
         super().__init__(mode, secret_key)
         self._voice_client = voice_client
+        self._kunci_klasik = bytes(secret_key)
         self._log_dave_tahap: set = set()
         # PacketDecryptor.__init__ mengisi atribut instance decrypt_rtp
         # dengan method klasik per-mode; ganti dengan dispatcher kita.
         self.decrypt_rtp = self._decrypt_rtp_dave  # type: ignore[method-assign]
+
+    def _segarkan_kunci(self):
+        """Reconnect internal discord.py (mis. setelah voice WS ditutup
+        Discord dengan close 4006) mengganti secret_key/mode sesi — box
+        klasik yang dibuat di __init__ jadi basi dan semua paket sesudahnya
+        gagal dekripsi. Baca ulang dari voice client dan bangun ulang box
+        kalau berubah (murah: hanya setup kunci, tanpa I/O). Dipanggil di
+        awal tiap paket supaya reconnect di background langsung diikuti."""
+        try:
+            kunci = bytes(self._voice_client.secret_key or b"")
+            mode = getattr(self._voice_client, "mode", self.mode)
+        except Exception:
+            return
+        if mode != self.mode:
+            self.mode = mode
+            try:
+                self.decrypt_rtcp = getattr(self, "_decrypt_rtcp_" + mode)
+            except AttributeError:
+                pass
+        if kunci and kunci != self._kunci_klasik:
+            self._kunci_klasik = kunci
+            self.update_secret_key(kunci)
 
     def _log_dave(self, packet, tahap, info=""):
         """Log diagnostik SEKALI per tahap (paket pertama tiap tahap) supaya
@@ -3590,6 +3613,7 @@ class _DaveDecryptor(_BaseDecryptor):  # type: ignore[misc]
         )
 
     def _decrypt_rtp_dave(self, packet):
+        self._segarkan_kunci()
         conn = self._voice_client._connection
         dave = getattr(conn, "dave_session", None)
         proto = getattr(conn, "dave_protocol_version", 0) or 0
@@ -3691,6 +3715,12 @@ class NgobrolVoiceClient(_BaseRecvClient):  # type: ignore[misc]
 
     async def on_voice_state_update(self, data):
         self._payload_state = data
+        # Perbaikan-6: reconnect internal discord.py mengirim
+        # change_voice_state(channel=None) dulu sebelum handshake ulang —
+        # echo channel=None-nya BUKAN tendangan dari Discord, jadi jangan
+        # jadikan pemutus sesi. Tangkap flag-nya SEBELUM super() karena
+        # parent membersihkannya saat memproses update ini.
+        mengharap_putus = getattr(self._connection, "_expecting_disconnect", False)
         await super().on_voice_state_update(data)
         if self._ngobrol_player is not None:
             try:
@@ -3700,7 +3730,7 @@ class NgobrolVoiceClient(_BaseRecvClient):  # type: ignore[misc]
         h = ngobrol_hybrid.get(self.guild.id)
         if h is not None:
             h["channel"] = getattr(self, "channel", h.get("channel"))
-        if not data.get("channel_id"):
+        if not data.get("channel_id") and not mengharap_putus:
             print(f"[ngobrol] DIAGNOSTIK voice state channel=None: {data}")
             # Bot dikeluarkan / dipindah paksa dari voice oleh Discord.
             asyncio.create_task(_ngobrol_putus(self.guild.id))
@@ -3859,6 +3889,10 @@ class NgobrolSesi:
     aktif: bool = True
     sibuk: bool = False  # sedang memproses 1 ujaran (STT/chat/TTS)
     sibuk_sejak: float = 0.0
+    # Kapan voice pertama kali ketahuan putus (monotonic) — pengawas memberi
+    # tenggang 30 detik supaya reconnect internal (mis. close 4006) sempat
+    # handshake ulang sebelum sesi dimatikan (perbaikan-6).
+    putus_sejak: float = 0.0
     tugas_pemroses: asyncio.Task | None = None
     track_balasan: list = field(default_factory=list)  # track TTS balasan yg lg jalan
     event_balasan: asyncio.Event = field(default_factory=asyncio.Event)
@@ -3935,11 +3969,38 @@ async def _siapkan_voice_ngobrol(guild, channel):
             print(f"[ngobrol] gagal disconnect player lama: {e}")
     elif vc is not None:
         raise _NgobrolGagal("bot sedang terhubung dengan voice client yang tidak dikenal")
+    # Beri jeda 1 detik setelah memutuskan voice client lama supaya echo
+    # gateway (VOICE_STATE_UPDATE channel=None) sempat tiba dan diproses
+    # selagi belum ada client baru — kalau tidak, echo itu bisa membunuh
+    # client baru yang baru saja connect (perbaikan-6).
+    await asyncio.sleep(1.0)
     # Connect baru sebagai VoiceRecvClient.
-    try:
-        recv = await channel.connect(cls=NgobrolVoiceClient, timeout=30, reconnect=False)
-    except Exception as e:
-        raise _NgobrolGagal(f"tidak bisa masuk voice channel: {e}")
+    # reconnect=True (perbaikan-6, 4 Des 2026): Discord menutup voice WS
+    # dengan close code 4006 ~1 detik setelah connect ("session no longer
+    # valid") dan discord.py 2.7.1 TIDAK menangani kode itu — dengan
+    # reconnect=False sesi langsung mati tanpa coba lagi. Dengan
+    # reconnect=True, _poll_voice_ws mengulang handshake sendiri (backoff)
+    # di background dan sesi kembali tanpa perlu /ngobrol ulang.
+    # Dekriptor mengikuti kunci baru lewat _segarkan_kunci() di
+    # _DaveDecryptor; pengawas memberi tenggang 30 detik untuk reconnect.
+    recv = None
+    galat_terakhir: Exception | None = None
+    for percobaan in range(3):
+        try:
+            recv = await channel.connect(cls=NgobrolVoiceClient, timeout=15, reconnect=True)
+            break
+        except Exception as e:
+            galat_terakhir = e
+            print(f"[ngobrol] connect gagal (percobaan {percobaan + 1}/3): {e}")
+            try:
+                vc_lama = guild.voice_client
+                if isinstance(vc_lama, NgobrolVoiceClient):
+                    await vc_lama.disconnect()
+            except Exception:
+                pass
+            await asyncio.sleep(1.0)
+    if recv is None:
+        raise _NgobrolGagal(f"tidak bisa masuk voice channel: {galat_terakhir}")
     # Tunggu payload voice (state + server) tiba di recv — Player manual
     # butuh keduanya untuk terhubung ke Lavalink. Kalau telat, override
     # di NgobrolVoiceClient tetap meneruskan update yang datang belakangan.
@@ -4178,9 +4239,20 @@ async def _jaga_ngobrol():
         hybrid = ngobrol_hybrid.get(guild_id)
         recv = hybrid.get("recv") if hybrid else None
         if recv is None or not recv.is_connected():
+            # Perbaikan-6: jangan langsung mematikan sesi kalau voice
+            # sempat putus — reconnect internal (close 4006) butuh beberapa
+            # detik untuk handshake ulang. Baru matikan kalau putus terus
+            # lebih dari 30 detik.
+            sekarang = time.monotonic()
+            if not sesi.putus_sejak:
+                sesi.putus_sejak = sekarang
+                continue
+            if sekarang - sesi.putus_sejak < 30:
+                continue
             print(f"[ngobrol] sesi {guild_id} mati: voice terputus")
             await _akhiri_ngobrol(guild_id, tinggalkan_voice=False)
             continue
+        sesi.putus_sejak = 0.0
         channel = getattr(recv, "channel", None)
         if channel is not None:
             manusia = [m for m in channel.members if not m.bot]
