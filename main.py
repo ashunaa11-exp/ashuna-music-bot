@@ -35,6 +35,12 @@
 #             dengan nama sendiri (per server, disimpan di playlists.json)
 #   /chat <pesan> - ngobrol dengan ATHENIA (AI Gemini gratis; persona: tengil, clingy, blak-blakan)
 #   /lupa - hapus ingatan obrolanmu dengan ATHENIA
+#   /setaichannel <channel> - atur channel AI: bot auto-balas semua pesan di
+#             channel itu tanpa /chat (1 channel per server; butuh Manage Server)
+#   /aichannel - lihat channel AI yang aktif   /unsetaichannel - matikan auto-balas
+#   (channel AI butuh Message Content intent aktif di Developer Portal +
+#   intents.message_content = True di kode, kalau tidak bot tidak bisa
+#   membaca isi pesan dan on_message tidak jalan)
 #
 # Env (.env):
 #   DISCORD_TOKEN=...            (wajib)
@@ -246,6 +252,45 @@ def cari_playlist(guild_id: int, nama: str):
 
 
 playlist_data = muat_playlist()
+
+
+# ---------- Channel AI (auto-balas di satu channel per server) ----------
+# Disimpan di aichannel.json di direktori kerja bot, per server (guild).
+# Format: {"<guild_id>": <channel_id>} — hanya SATU channel per server;
+# setel channel baru = ganti channel lama. CATATAN: filesystem Railway
+# hilang setiap redeploy, jadi setting ikut hilang saat bot di-redeploy
+# (sama seperti playlists.json).
+AI_CHANNEL_FILE = os.getenv("AI_CHANNEL_FILE", "aichannel.json")
+
+aichannel_data: dict = {}
+
+
+def muat_aichannel() -> dict:
+    try:
+        with open(AI_CHANNEL_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except Exception as e:
+        print(f"[aichannel] gagal muat {AI_CHANNEL_FILE}: {e}")
+        return {}
+
+
+def simpan_aichannel() -> None:
+    try:
+        with open(AI_CHANNEL_FILE, "w", encoding="utf-8") as f:
+            json.dump(aichannel_data, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"[aichannel] gagal simpan {AI_CHANNEL_FILE}: {e}")
+
+
+def aichannel_server(guild_id: int) -> int | None:
+    cid = aichannel_data.get(str(guild_id))
+    return int(cid) if cid else None
+
+
+aichannel_data = muat_aichannel()
 
 
 def get_player(guild: discord.Guild) -> wavelink.Player | None:
@@ -864,6 +909,7 @@ async def ambil_spotify(jenis: str, sid: str) -> tuple[list[dict], str, str]:
 # ---------- Bot ----------
 intents = discord.Intents.default()
 intents.voice_states = True
+intents.message_content = True  # perlu untuk channel AI (on_message); aktifkan juga di Developer Portal
 bot = commands.Bot(command_prefix="!", intents=intents)
 
 
@@ -2093,6 +2139,9 @@ def embed_bantuan() -> discord.Embed:
             "🔊 `/ngomong <teks>` — Bot ngomong di voice channel (suara wanita)\n"
             "💬 `/chat <pesan>` — Ngobrol dengan ATHENIA (AI: tengil, clingy, blak-blakan)\n"
             "🧹 `/lupa` — Hapus ingatan obrolanmu dengan ATHENIA\n"
+            "💬 `/setaichannel <channel>` — Atur channel AI: ATHENIA auto-balas semua pesan di channel itu tanpa /chat (1 channel per server; ganti channel = setel ulang; butuh izin Manage Server)\n"
+            "💬 `/aichannel` — Lihat channel AI yang sedang aktif\n"
+            "💬 `/unsetaichannel` — Matikan auto-balas AI (butuh izin Manage Server)\n"
             "❓ `/help` — Bantuan (sama seperti `/music`)\n\n"
             "Catatan: playlist disimpan di server bot, jadi ikut hilang kalau bot di-redeploy. "
             "Link Spotify dibaca infonya dari API Spotify, audionya "
@@ -2192,6 +2241,116 @@ async def lupa_cmd(interaction: discord.Interaction):
         "Oke, obrolan kita sebelumnya sudah aku lupain~ Mulai dari awal lagi ya!",
         ephemeral=True,
     )
+
+
+# ---------- Channel AI (auto-balas tanpa /chat) ----------
+@bot.tree.command(name="setaichannel", description="Atur channel AI: ATHENIA auto-balas semua pesan di channel itu (1 channel per server)")
+@app_commands.describe(channel="Channel yang mau dijadikan channel AI")
+@app_commands.default_permissions(manage_guild=True)
+async def setaichannel_cmd(interaction: discord.Interaction, channel: discord.TextChannel):
+    if not interaction.guild:
+        await interaction.response.send_message(
+            "Perintah ini cuma bisa dipakai di server ya~", ephemeral=True
+        )
+        return
+    if not GEMINI_API_KEY:
+        await interaction.response.send_message(
+            "Ehh, otak ngobrolku belum dipasang nih — API key Gemini belum ada di bot. "
+            "Bilangin Dika dulu ya, suruh pasangin~",
+            ephemeral=True,
+        )
+        return
+    aichannel_data[str(interaction.guild.id)] = channel.id
+    simpan_aichannel()
+    await interaction.response.send_message(
+        f"Oke, mulai sekarang aku bakal auto-balas semua pesan di {channel.mention}~ "
+        "Tidak perlu /chat lagi di channel itu. Kalau mau ganti channel, tinggal "
+        "/setaichannel lagi; kalau mau matiin, pakai /unsetaichannel."
+    )
+
+
+@bot.tree.command(name="aichannel", description="Lihat channel AI yang sedang aktif di server ini")
+async def aichannel_cmd(interaction: discord.Interaction):
+    if not interaction.guild:
+        await interaction.response.send_message(
+            "Perintah ini cuma bisa dipakai di server ya~", ephemeral=True
+        )
+        return
+    cid = aichannel_server(interaction.guild.id)
+    if not cid:
+        await interaction.response.send_message(
+            "Belum ada channel AI di server ini — atur dulu pakai /setaichannel #channel ya~",
+            ephemeral=True,
+        )
+        return
+    channel = interaction.guild.get_channel(cid)
+    if channel is None:
+        await interaction.response.send_message(
+            "Channel AI yang dulu disetel sudah tidak ada — atur ulang pakai /setaichannel #channel ya~",
+            ephemeral=True,
+        )
+        return
+    await interaction.response.send_message(
+        f"Channel AI di server ini: {channel.mention} — aku auto-balas semua pesan di sana~",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="unsetaichannel", description="Matikan auto-balas AI di server ini")
+@app_commands.default_permissions(manage_guild=True)
+async def unsetaichannel_cmd(interaction: discord.Interaction):
+    if not interaction.guild:
+        await interaction.response.send_message(
+            "Perintah ini cuma bisa dipakai di server ya~", ephemeral=True
+        )
+        return
+    if str(interaction.guild.id) in aichannel_data:
+        aichannel_data.pop(str(interaction.guild.id))
+        simpan_aichannel()
+        await interaction.response.send_message(
+            "Oke, auto-balas AI dimatikan di server ini. /chat tetap bisa dipakai seperti biasa~"
+        )
+    else:
+        await interaction.response.send_message(
+            "Belum ada channel AI di server ini kok~", ephemeral=True
+        )
+
+
+@bot.event
+async def on_message(message: discord.Message):
+    """Auto-balas di channel AI: setiap pesan manusia di channel yang disetel
+    per server dijawab lewat Gemini (persona + memori sama seperti /chat).
+    Diam-diam dilewati kalau: DM, dari bot, pesan kosong, perintah slash,
+    bukan channel AI, atau masih dalam cooldown (tanpa spam balasan)."""
+    if message.guild is None or message.author.bot:
+        return
+    if not message.content.strip():
+        return
+    if message.content.strip().startswith("/"):
+        return
+    if aichannel_server(message.guild.id) != message.channel.id:
+        return
+    if not GEMINI_API_KEY:
+        return
+    sekarang = time.time()
+    terakhir = _waktu_chat_terakhir.get(message.author.id, 0)
+    if sekarang - terakhir < CHAT_COOLDOWN_DETIK:
+        return
+    _waktu_chat_terakhir[message.author.id] = sekarang
+    pesan = message.content.strip()[:500]
+    try:
+        async with message.channel.typing():
+            balasan = await _jawab_chat(message.author.id, pesan)
+    except Exception as e:
+        print(f"[chat] Gemini gagal (channel AI): {e}")
+        await message.reply(
+            "Aduh, otakku lagi nge-lag nih — coba tanya lagi bentar lagi ya~",
+            mention_author=False,
+        )
+        return
+    memori_chat[message.author.id].append({"role": "user", "content": pesan})
+    memori_chat[message.author.id].append({"role": "assistant", "content": balasan})
+    await message.reply(balasan[:MAX_CHAT_REPLY], mention_author=False)
 
 
 # ---------- Music card (JPG ala kartu ID) ----------

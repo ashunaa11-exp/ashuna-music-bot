@@ -57,6 +57,9 @@ menolak kalau pemilik app tidak berlangganan Premium, jadi jangan andalkan.
 | `/ngomong <teks>` | Bot ngomong di voice channel dengan suara wanita (TTS, maks. 500 karakter) |
 | `/chat <pesan>` | Ngobrol dengan ATHENIA (AI Gemini gratis; persona: tengil, clingy, blak-blakan; maks. 500 karakter) |
 | `/lupa` | Hapus ingatan obrolanmu dengan ATHENIA |
+| `/setaichannel <channel>` | Atur channel AI: ATHENIA auto-balas semua pesan di channel itu tanpa /chat (1 channel per server; butuh Manage Server) |
+| `/aichannel` | Lihat channel AI yang sedang aktif di server ini |
+| `/unsetaichannel` | Matikan auto-balas AI di server ini (butuh Manage Server) |
 | `/playlist buat <nama>` | Buat playlist baru dengan nama sendiri (per server) |
 | `/playlist tambah <nama> <judul/link>` | Tambah lagu ke playlist (judul, link YouTube, atau link Spotify) |
 | `/playlist putar <nama>` | Putar semua lagu di playlist |
@@ -120,6 +123,21 @@ https://aistudio.google.com (Get API key → Create API key), lalu
 disimpan sebagai variable `GEMINI_API_KEY` di Railway. Kalau key belum
 dipasang, `/chat` membalas pesan bahwa key belum ada — fitur musik
 tetap jalan normal.
+
+### Channel AI (`/setaichannel`)
+
+Tidak mau ketik `/chat` terus? Atur satu channel per server dengan
+`/setaichannel #channel` (butuh izin Manage Server) — mulai dari situ
+ATHENIA auto-balas setiap pesan manusia di channel itu, dengan persona
+dan ingatan yang sama seperti `/chat` (cooldown 3 detik per user tetap
+berlaku, tapi diam-diam saja). `/aichannel` melihat channel yang aktif,
+`/unsetaichannel` mematikannya. Setel channel baru = ganti channel lama
+(cuma satu channel AI per server). Pesan bot lain dan perintah slash
+tidak dibalas. Setting disimpan di `aichannel.json` di server bot, jadi
+ikut hilang kalau bot di-redeploy (sama seperti playlist). Supaya bot
+bisa membaca isi pesan, **Message Content intent** harus aktif di
+Developer Portal (Bot → Privileged Gateway Intents) dan
+`intents.message_content = True` di kode.
 
 `/play` menerima:
 - Link **track Spotify** — 1 lagu
