@@ -66,6 +66,7 @@ import asyncio
 import array
 import io
 import json
+import logging
 import os
 import random
 import re
@@ -1038,6 +1039,14 @@ intents = discord.Intents.default()
 intents.voice_states = True
 intents.message_content = True  # perlu untuk channel AI (on_message); aktifkan juga di Developer Portal
 bot = commands.Bot(command_prefix="!", intents=intents)
+
+# DIAGNOSTIK sementara (4 Des 2026, perbaikan-5): /ngobrol mati ~1 detik
+# setelah masuk voice TANPA memanggil NgobrolVoiceClient.disconnect()
+# (stack trace perbaikan-4 tidak pernah tercetak) — pemutusan datang dari
+# dalam VoiceConnectionState discord.py. Naikkan log discord.voice_state
+# ke DEBUG supaya close code voice WS ("Not handling close code ...") atau
+# "We were externally disconnected" terlihat di log Railway.
+logging.getLogger("discord.voice_state").setLevel(logging.DEBUG)
 
 
 async def setup_hook():
