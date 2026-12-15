@@ -36,6 +36,7 @@ plugins:
       # Railway (bukan di file ini — repo ini publik). Kalau env kosong,
       # Lavalink mencetak kode aktivasi baru di log saat start.
       refreshToken: ${YOUTUBE_REFRESH_TOKEN:}
+      skipInitialization: true
     # Remote cipher server (yt-cipher) untuk membaca kode player YouTube
     # terbaru — plugin tidak bisa sendiri memecahkan "sig function" yang
     # baru. Pakai instance publik https://cipher.kikkia.dev/ (tanpa password,
