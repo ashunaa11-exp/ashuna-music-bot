@@ -48,13 +48,13 @@ plugins:
 
 lavalink:
   plugins:
-    # Build snapshot terbaru (commit 7e11ffa, 6 Des 2026) — lebih baru dari
+    # Rilis stabil 1.18.2 dari repository releases.
     # rilis 1.18.2 (27 Jul 2026) dan berisi perbaikan yang menyebabkan
     # "All clients failed" di 1.18.1: cipher connection starvation,
     # klien TV (User-Agent PS4), dan visitor data refresh.
-    - dependency: "dev.lavalink.youtube:youtube-plugin:7e11ffa8e378047f92cf6f61306be769d3bddb80"
-      repository: "https://maven.lavalink.dev/snapshots"
-      snapshot: true
+    - dependency: "dev.lavalink.youtube:youtube-plugin:1.18.2"
+      repository: "https://maven.lavalink.dev/releases"
+      snapshot: false
   server:
     password: ${LAVALINK_PASSWORD:ashuna-lavalink-pass}
     sources:
